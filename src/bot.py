@@ -64,6 +64,7 @@ class JobRadarBot:
         self.dp.message.register(self.command)
         self.dp.callback_query.register(self.action)
         self.lock = asyncio.Lock()
+        self.regenerating: set[int] = set()
 
     async def send(self, text, **kwargs):
         async with self.lock:
@@ -113,11 +114,19 @@ Gaps {", ".join(m.get("missing", []))[:180]}
             i, n = int(key), int(rev)
         except ValueError:
             return await q.answer("Invalid")
+        if self.c.app_mode == "discover" or not 0 < i < 2**63:
+            return await q.answer("Unavailable")
         r = await self.details(i)
         if not r or r["revision"] != n:
             return await q.answer("Stale revision")
         await q.answer()
         if action == "apply":
+            if r["status"] not in {"PENDING_APPROVAL", "APPROVED"}:
+                return await self.send(
+                    "Existing application • "
+                    + r["status"]
+                    + ". Check history before taking action."
+                )
             await self.apps.approve(i, n)
             outcome = await self.apps.apply(i, n)
             return await self.send(
@@ -135,19 +144,32 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         if action == "review":
             return await self.send(r["content"])
         if action == "explain":
-            return await self.send(json.loads(r["evaluation"])["explanation"])
+            return await self.send(
+                json.loads(r["evaluation"] or "{}").get("explanation", "Legacy entry")
+            )
         if action == "edit":
             return await self.send(f"/edit {i} {n} Your full replacement letter")
         if action == "regenerate":
-            letter = await self.p.gen.compose(
-                RawVacancy(**json.loads(r["raw"])),
-                json.loads(r["evaluation"]),
-                self.db,
-                self.c,
-                True,
-            )
-            if not await self.apps.revise(i, n, letter):
-                await self.send("Locked or stale revision")
+            if i in self.regenerating or r["status"] not in {
+                "PENDING_APPROVAL",
+                "APPROVED",
+                "REQUIRES_MANUAL_ACTION",
+            }:
+                return
+            self.regenerating.add(i)
+            try:
+                letter = await self.p.gen.compose(
+                    RawVacancy(**json.loads(r["raw"])),
+                    json.loads(r["evaluation"] or '{"matched":[]}'),
+                    self.db,
+                    self.c,
+                    True,
+                )
+                if not await self.apps.revise(i, n, letter):
+                    await self.send("Locked or stale revision")
+
+            finally:
+                self.regenerating.discard(i)
 
     async def stats(self, since=0):
         data = await self.db.rows(

@@ -261,3 +261,71 @@ async def test_isolation(p):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_legacy_retry(tmp_path):
+    path = tmp_path / "history.db"
+    with sqlite3.connect(path) as old:
+        old.executescript(_SCHEMA_SQL)
+        old.execute(
+            "INSERT INTO vacancies(source,external_id,title,raw_text,status,cover_letter) VALUES('hh','1','Java','','send_failed','my draft')"
+        )
+    async with Database(path) as db:
+        assert (await db.one("SELECT delivery FROM workflow"))[0] == "pending"
+        assert (await db.one("SELECT content FROM letters"))[0] == "my draft"
+        assert (await db.one("PRAGMA user_version"))[0] == 2
+
+
+async def test_edit_and_archive(p):
+    v = job()
+    v.source = "tg"
+    await p.process(v)
+    assert await p.apps.approve(1, 1)
+    v.title = "Junior Java Backend intern"
+    await p.process(v)
+    assert (await p.db.one("SELECT revision FROM applications"))[0] == 2
+    assert await p.apps.approve(1, 2)
+    await p.db.conn.execute("UPDATE workflow SET phase='filtered'")
+    assert (await p.db.one("SELECT status FROM applications"))[0] == "CANCELLED"
+    assert not await p.apps.revise(1, 2, ["stale", "en", "owner", "", "v1", "profile"])
+
+
+async def test_distinct_ids_and_cross_post(p):
+    v = job()
+    v.raw_text += " Backend implementation and testing on a small team using Spring Boot in Tashkent."
+    await p.process(v)
+    v.source = "tg"
+    v.external_id = "20"
+    v.url = "https://t.me/jobs/20"
+    await p.process(v)
+    assert len(await p.db.list_vacancies()) == 1
+    v.source = "hh"
+    v.external_id = "2"
+    v.url = "https://hh.ru/vacancy/2"
+    await p.process(v)
+    assert len(await p.db.list_vacancies()) == 2
+
+
+async def test_tg_read_only_backfill(p):
+    from src.sources.tg_folder import MonitoredChat, TGFolderListener
+
+    tg = TGFolderListener(p.c, p.process, p.db)
+    tg.authorized = True
+    tg._monitored_chats = {-100123: MonitoredChat(-100123, "Example", "jobs")}
+    msg = SimpleNamespace(
+        id=22,
+        raw_text="Junior Java Backend\nКомпания: Example\nЗарплата: 200 USD\nJava",
+        date=datetime.now(UTC),
+        out=False,
+    )
+    tg._client = SimpleNamespace(
+        is_connected=lambda: True, get_messages=AsyncMock(return_value=[msg])
+    )
+    await tg.poll_once()
+    assert await p.db.value("tg:-100123") == "22"
+    v = await p.db.get_vacancy(1)
+    assert (
+        v.company == "Example"
+        and v.salary == "200 USD"
+        and v.url == "https://t.me/jobs/22"
+    )

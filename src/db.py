@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Self
 
 import aiosqlite
 
-from src.models import VacancyRecord, VacancySource, VacancyStatus
+from src.matching import canonical, fingerprint
+from src.models import RawVacancy, VacancyRecord, VacancySource, VacancyStatus
 
 _VALID_STATUSES = {status.value for status in VacancyStatus}
 
@@ -78,19 +81,76 @@ class Database:
             await conn.execute("PRAGMA busy_timeout=5000;")
         await conn.execute("PRAGMA foreign_keys=ON")
         try:
-            await conn.executescript(_SCHEMA_SQL)
             version = list(await conn.execute_fetchall("PRAGMA user_version"))[0][0]
-            if version > 1:
+            if version > 2:
                 raise RuntimeError("Unsupported schema")
             if version == 0:
-                await conn.executescript(
-                    Path(__file__).with_name("schema.sql").read_text()
-                )
+                await conn.executescript(_SCHEMA_SQL)
+            if version < 2:
+                schema = Path(__file__).with_name("schema.sql").read_text()
+                if version == 1:
+                    schema = schema.replace(
+                        "BEGIN IMMEDIATE;",
+                        "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS ingest; DROP INDEX IF EXISTS content;",
+                    )
+                await conn.executescript(schema)
+                if version == 0:
+                    await self._import_legacy(conn)
+                else:
+                    await conn.execute(
+                        "INSERT INTO reservations(id,at) SELECT id,approved FROM applications WHERE approved IS NOT NULL AND status!='APPROVED'"
+                    )
+                await conn.execute("PRAGMA user_version=2")
+                await conn.execute("COMMIT")
         except BaseException:
             await conn.close()
             raise
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _import_legacy(conn: aiosqlite.Connection) -> None:
+        # Preserve original letters and sent history. Only retry previously failed sends.
+        async with conn.execute("SELECT * FROM vacancies") as cursor:
+            async for row in cursor:
+                v = _row_to_vacancy(row)
+                raw = RawVacancy(
+                    v.source,
+                    v.external_id,
+                    v.title,
+                    v.company,
+                    v.salary,
+                    v.url,
+                    v.raw_text,
+                    v.has_test,
+                )
+                url = canonical(v.url)
+                if url and await conn.execute_fetchall(
+                    "SELECT 1 FROM workflow WHERE canonical=?", (url,)
+                ):
+                    url = None
+                await conn.execute(
+                    "INSERT INTO workflow(id,raw,canonical,fingerprint,phase) VALUES(?,?,?,?,?)",
+                    (
+                        v.id,
+                        json.dumps(asdict(raw)),
+                        url,
+                        fingerprint(raw),
+                        "pending" if v.status == "send_failed" else "legacy",
+                    ),
+                )
+                await conn.execute(
+                    "INSERT INTO aliases VALUES(?,?,?)", (v.source, v.external_id, v.id)
+                )
+                if v.cover_letter and v.status not in ("applied", "skipped"):
+                    await conn.execute(
+                        "INSERT INTO letters(id,revision,content,provider,created) VALUES(?,1,?,'legacy',unixepoch(?))",
+                        (v.id, v.cover_letter, v.created_at),
+                    )
+                    await conn.execute(
+                        "UPDATE workflow SET delivery=? WHERE id=?",
+                        ("pending" if v.status == "send_failed" else "sent", v.id),
+                    )
 
     async def close(self) -> None:
         if self._conn is not None:

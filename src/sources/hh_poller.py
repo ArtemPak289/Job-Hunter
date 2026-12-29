@@ -376,6 +376,11 @@ class HHPoller:
                         elif await self.db.vacancy_exists(
                             "hh", key, include_send_failed=True
                         ):
+                            await self.db.conn.execute(
+                                """UPDATE workflow SET raw=json_set(raw,'$.verified',?,'$.availability',?)
+                            WHERE id IN (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
+                                (datetime.now(UTC).isoformat(), state, key),
+                            )
                             continue
                         v = RawVacancy(
                             "hh",

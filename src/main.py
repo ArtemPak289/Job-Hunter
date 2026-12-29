@@ -34,8 +34,10 @@ class SafeLog(logging.Formatter):
                 time=r.created,
                 level=r.levelname,
                 component=r.name,
-                event=r.msg if r.name == __name__ else "library event",
-                context=r.args if r.name == __name__ else None,
+                event=r.msg
+                if r.name in {__name__, "src.pipeline"}
+                else "library event",
+                context=r.args if r.name in {__name__, "src.pipeline"} else None,
             )
         )
 

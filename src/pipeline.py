@@ -46,10 +46,10 @@ class VacancyPipeline:
         i = row[0]
         if raw.source == "tg":
             await self.db.conn.execute(
-                """UPDATE workflow SET raw=?,phase='pending',attempts=0,due=0,delivery='idle'
+                """UPDATE workflow SET raw=?,canonical=?,fingerprint=?,phase='pending',attempts=0,due=0,delivery='idle'
             WHERE id=? AND raw!=? AND raw->>'source'='tg' AND raw->>'external_id'=? AND phase!='working'
             AND NOT EXISTS(SELECT 1 FROM applications WHERE id=? AND status NOT IN ('PENDING_APPROVAL','APPROVED'))""",
-                (data, i, data, raw.external_id, i),
+                (data, url, fingerprint(raw), i, data, raw.external_id, i),
             )
         return await self.work(i, True)
 
@@ -115,7 +115,9 @@ class VacancyPipeline:
                         (time.monotonic() - start, i),
                     )
                 except Exception as exc:
-                    logging.warning("processing id=%d %s", i, type(exc).__name__)
+                    logging.getLogger(__name__).warning(
+                        "processing id=%d %s", i, type(exc).__name__
+                    )
                     await self.db.conn.execute(
                         """UPDATE workflow SET phase=CASE WHEN attempts>=3 OR ? THEN 'failed' ELSE 'pending' END,
                     attempts=attempts+1,due=unixepoch()+ (2<<attempts)+?,error=? WHERE id=?""",
