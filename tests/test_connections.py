@@ -117,3 +117,88 @@ async def test_hh_probe(monkeypatch, status, expected):
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     assert expected in await connect_sources.check_hh(Settings(_env_file=None))
     get.assert_awaited_once()
+
+
+@pytest.fixture
+def icloud_client(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from src.sources import icloud
+
+    client = MagicMock()
+    client.select.return_value = ("OK", [b"1"])
+    client.response.return_value = ("UIDVALIDITY", [b"9"])
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = client
+    monkeypatch.setattr(icloud.imaplib, "IMAP4_SSL", factory)
+    return client
+
+
+async def test_icloud_read_only_and_resumption(pipe, icloud_client):
+    from src.sources.icloud import ICloudAlerts
+
+    client = icloud_client
+    client.uid.side_effect = [
+        ("OK", [b"7"]),
+        ("OK", [(b"body", ALERT)]),
+        ("OK", [b"7"]),
+    ]
+    source = ICloudAlerts(pipe.c, pipe.db, pipe.enqueue)
+    assert await source.poll_once() == 1
+    client.select.assert_called_once_with("JobHunter", readonly=True)
+    assert client.uid.call_args.args == ("FETCH", "7", "(BODY.PEEK[]<0.2000001>)")
+    assert await pipe.db.value(source.key) == "9:7"
+    assert await source.poll_once() == 0
+    client.uid.assert_called_with("SEARCH", "UID", "8:*")
+    await pipe.drain()
+    assert (await pipe.db.get_vacancy(1)).source == "linkedin"
+    client.store.assert_not_called()
+    client.expunge.assert_not_called()
+
+
+async def test_icloud_checkpoint_after_success_only(pipe, icloud_client):
+    from src.sources.icloud import ICloudAlerts
+
+    source = ICloudAlerts(pipe.c, pipe.db, AsyncMock(side_effect=RuntimeError()))
+    await pipe.db.put(source.key, "8:100")
+    icloud_client.uid.side_effect = [("OK", [b"1"]), ("OK", [(b"body", ALERT)])]
+    with pytest.raises(RuntimeError):
+        await source.poll_once()
+    assert await pipe.db.value(source.key) == "8:100"
+    assert icloud_client.uid.call_args_list[0].args == ("SEARCH", "UID", "1:*")
+
+
+async def test_icloud_denial_isolated(pipe, icloud_client):
+    import imaplib
+
+    from src.sources.icloud import ICloudAlerts
+
+    source = ICloudAlerts(pipe.c, pipe.db, AsyncMock())
+    icloud_client.login.side_effect = imaplib.IMAP4.error("private")
+    with pytest.raises(PermissionError):
+        await source.poll_once()
+    assert "private" not in await pipe.db.value("icloud:last_result")
+    icloud_client.login.side_effect = None
+    icloud_client.select.return_value = ("NO", [])
+    with pytest.raises(FileNotFoundError):
+        await source.poll_once()
+    icloud_client.uid.assert_not_called()
+
+
+async def test_icloud_setup(tmp_path, monkeypatch, capsys, icloud_client):
+    path = tmp_path / ".env"
+    answers = iter(["", "name@icloud.com"])
+    monkeypatch.setattr(
+        connect_sources,
+        "sys",
+        SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)),
+    )
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(connect_sources, "getpass", lambda _: "fake-test-only-here")
+    await connect_sources.setup(path, icloud=True)
+    c = Settings(_env_file=path)
+    assert c.icloud_enabled and not c.apple_mail_enabled
+    assert "fake-test" not in capsys.readouterr().out + repr(c)
+    icloud_client.uid.assert_not_called()
+    with pytest.raises(ValueError):
+        Settings(_env_file=path, apple_mail_enabled=True)

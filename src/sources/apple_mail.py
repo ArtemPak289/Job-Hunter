@@ -3,11 +3,8 @@
 import asyncio
 import subprocess
 import sys
-from email import policy
-from email.parser import BytesHeaderParser
-from email.utils import parseaddr
 
-from src.sources.linkedin_alerts import parse_mail
+from src.sources.linkedin_alerts import linkedin_message
 
 # Separate static programs, no interpolated mailbox names or message content.
 _IDS = """
@@ -64,14 +61,7 @@ async def message_ids() -> list[int]:
 
 def _jobs(message_id: int):
     data = _read(_SOURCE, str(message_id))
-    if len(data) > 2_000_000 or not data.strip():
-        raise ValueError("Empty or oversized message")
-    header = BytesHeaderParser(policy=policy.default).parsebytes(data)
-    sender = parseaddr(str(header.get("From", "")))[1]
-    domain = sender.rpartition("@")[2].casefold()
-    if domain != "linkedin.com" and not domain.endswith(".linkedin.com"):
-        return []
-    return list(parse_mail(data))
+    return linkedin_message(data)
 
 
 class AppleMail:

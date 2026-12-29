@@ -3,13 +3,33 @@
 import asyncio
 import re
 from email import policy
-from email.parser import BytesParser
+from email.parser import BytesHeaderParser, BytesParser
+from email.utils import parseaddr
 from pathlib import Path
 
 from bs4 import BeautifulSoup
 
 from src.matching import canonical, digest
 from src.models import RawVacancy
+
+
+def linkedin_message(data: bytes) -> list[RawVacancy]:
+    """Restrict automatic imports to LinkedIn senders and direct job links."""
+    if len(data) > 2_000_000 or not data.strip():
+        return []
+    try:
+        header = BytesHeaderParser(policy=policy.default).parsebytes(data)
+        sender = parseaddr(str(header.get("From", "")))[1]
+        local, sep, domain = sender.casefold().rpartition("@")
+        if (
+            not sep
+            or not local
+            or not (domain == "linkedin.com" or domain.endswith(".linkedin.com"))
+        ):
+            return []
+        return list(parse_mail(data))
+    except (ValueError, LookupError, TypeError):
+        return []
 
 
 def parse_mail(data: bytes):
