@@ -23,17 +23,19 @@ flowchart TD
   Rank --> Letter
   Letter --> Outbox
   Outbox --> Card
-  Card --> Approval
+  Card --> Original[Owner opens source and applies manually]
+  Original --> Tracker[Owner confirms outcome]
   Card --> Revision
   Revision --> Outbox
 ```
 
-The YAML filter handles hard exclusions. Configured weights score stack, seniority, geography, role and skill overlap. Unknown eligibility adds a review warning. Alignment below 60 remains searchable. Missing profile triggers manual review without skill claims. Templates use an allowlist of technology names found in the profile. External providers may narrow that list. A cache key includes profile and input content, model, prompt version and length setting.
+The YAML filter handles hard exclusions. Configured weights score stack, seniority, geography, role and skill overlap. Unknown eligibility adds a review warning. The active feed and search require 60 points, a current draft and no skip. Older records remain available by ID. Missing profile triggers manual review without skill claims. Templates use an allowlist of technology names found in the profile. External providers may narrow that list. A cache key includes profile and input content, model, prompt version and length setting.
 
 ```mermaid
 stateDiagram-v2
   [*] --> PENDING_APPROVAL
-  PENDING_APPROVAL --> APPROVED
+  PENDING_APPROVAL --> SUBMITTED: owner confirms manual submission
+  PENDING_APPROVAL --> APPROVED: legacy handoff
   APPROVED --> PENDING_APPROVAL: revision
   APPROVED --> REQUIRES_MANUAL_ACTION
   REQUIRES_MANUAL_ACTION --> SUBMITTED: owner confirms

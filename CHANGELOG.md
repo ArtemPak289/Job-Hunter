@@ -1,5 +1,10 @@
 # Changelog
 
+## Manual vacancy feed
+- Added Russian Telegram commands, menu, paginated search, origin buttons, short copyable letters and confirmation of manual submissions.
+- Filter roundups, job seekers and incompatible locations. Existing pending recommendations are rescored without replaying notifications.
+- Show Uzbek translations from Telegram with optional external translation for other sources. See docs/INTEGRATIONS.md before opting in.
+
 ## Unreleased review fixes
 - Upgrade v2 to v3 with generation checks, alias provenance and revocation of stale approvals. Back up before upgrading.
 - Recheck availability and age at handoff, respect provider rate limits, and page forward across Telegram outages.
