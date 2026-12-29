@@ -59,7 +59,7 @@ async def check_hh(settings: Settings) -> str:
 
 
 async def setup(path: Path, *, icloud: bool = False) -> None:
-    updates = {}
+    updates: dict[str, str] = {}
     print(
         "HH получит контактный адрес в заголовке запроса. Пустая строка сохраняет текущие настройки HH."
     )

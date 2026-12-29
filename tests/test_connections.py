@@ -202,3 +202,35 @@ async def test_icloud_setup(tmp_path, monkeypatch, capsys, icloud_client):
     icloud_client.uid.assert_not_called()
     with pytest.raises(ValueError):
         Settings(_env_file=path, apple_mail_enabled=True)
+
+
+def test_native_background_service(tmp_path, monkeypatch, capsys):
+    import plistlib
+
+    from scripts import mac_service as mac
+
+    root = tmp_path / "Test Jobs"
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").touch()
+    (root / ".env").write_text("PRIVATE=hidden")
+    monkeypatch.setattr(
+        mac, "load_settings", lambda: SimpleNamespace(resolved_db_path=root / "jobs.db")
+    )
+    monkeypatch.setattr(mac.time, "sleep", lambda _: None)
+    monkeypatch.setattr(mac, "healthy", lambda: True)
+    run = Mock(side_effect=[False, True, True, True, True])
+    monkeypatch.setattr(mac, "launch", run)
+    mac.manage("start", root, tmp_path)
+    plist = tmp_path / "Library/LaunchAgents" / f"{mac.LABEL}.plist"
+    config = plistlib.loads(plist.read_bytes())
+    assert config["ProgramArguments"] == [
+        str(root / ".venv/bin/python"),
+        "-m",
+        "src.main",
+    ]
+    assert "hidden" not in str(config)
+    mac.manage("status", root, tmp_path)
+    assert "Бот работает" in capsys.readouterr().out
+    mac.manage("stop", root, tmp_path)
+    assert not plist.exists() and (root / ".env").exists()
+    assert run.call_args.args[0] == "bootout"
