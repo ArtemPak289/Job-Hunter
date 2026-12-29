@@ -159,7 +159,8 @@ class VacancyPipeline:
         rows = await self.db.rows(
             """SELECT id FROM workflow JOIN vacancies USING(id)
         WHERE status NOT IN ('skipped','applied') AND ((phase='pending' AND due<=unixepoch())
-        OR (phase='done' AND delivery='pending' AND retry<=unixepoch() AND ?))
+        OR (phase='done' AND delivery='pending' AND retry<=unixepoch() AND ?
+            AND id IN (SELECT id FROM applications WHERE status IN ('PENDING_APPROVAL','APPROVED'))))
         ORDER BY id LIMIT 25""",
             self.send_card is not None,
         )
@@ -249,6 +250,7 @@ class VacancyPipeline:
         delivery = await self.db.one(
             """UPDATE workflow SET delivery='sending'
             WHERE id=? AND phase='done' AND delivery='pending'
+            AND id IN (SELECT id FROM applications WHERE status IN ('PENDING_APPROVAL','APPROVED'))
             AND (retry<=unixepoch() OR ?) AND NOT EXISTS
               (SELECT 1 FROM state WHERE (name='paused' AND value='1')
                OR (name='bot_retry' AND CAST(value AS REAL)>unixepoch()))

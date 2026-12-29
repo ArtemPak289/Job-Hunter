@@ -23,7 +23,7 @@ HELP = """/status /settings /sources /sync_folder /pause /resume
 /search keyword • /today /vacancies /saved /applications
 /stats /export /card ID /history ID
 /edit ID revision new text
-/track ID submitted|viewed|interview|rejected|offer|withdrawn|cancelled
+/track ID submitted|viewed|interview|rejected|offer|withdrawn|cancelled|not_sent
 Apply approves the displayed revision for manual review. Record submitted only after confirmation on the site."""
 
 

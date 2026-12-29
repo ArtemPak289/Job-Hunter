@@ -198,6 +198,17 @@ class Applications:
     async def track(self, i: int, stage: str) -> bool:
         if self.c.app_mode == "discover":
             return False
+        if stage == "not_sent":
+            # An explicit reconciliation closes the uncertain attempt. Do not
+            # free the reservation or re-enter the approval queue.
+            return bool(
+                await self.db.one(
+                    """UPDATE applications SET status='FAILED',
+                approved=NULL,error='owner_confirmed_not_sent'
+                WHERE id=? AND status='UNKNOWN' RETURNING id""",
+                    i,
+                )
+            )
         if stage == "submitted":
             return bool(
                 await self.db.one(

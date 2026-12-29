@@ -260,8 +260,9 @@ class Database:
 
     async def update_cover_letter(self, vacancy_id: int, cover_letter: str) -> bool:
         cursor = await self.conn.execute(
-            "UPDATE vacancies SET cover_letter = ? WHERE id = ?",
-            (cover_letter, vacancy_id),
+            """UPDATE vacancies SET cover_letter=? WHERE id=?
+            AND NOT EXISTS(SELECT 1 FROM workflow WHERE id=?)""",
+            (cover_letter, vacancy_id, vacancy_id),
         )
         await self.conn.commit()
         return cursor.rowcount > 0

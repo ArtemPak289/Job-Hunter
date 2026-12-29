@@ -180,3 +180,47 @@ async def test_parallel_limit_is_reserved_once(pipe):
         outcomes.index("REQUIRES_MANUAL_ACTION") + 1, "cancelled"
     )
     assert len(await pipe.db.rows("SELECT * FROM reservations")) == 1
+
+
+async def test_legacy_update_must_not_change_a_versioned_letter(pipe):
+    await pipe.process(vacancy())
+    assert await pipe.apps.approve(1, 1)
+    original = (await pipe.db.get_vacancy(1)).cover_letter
+    assert not await pipe.db.update_cover_letter(1, "unversioned replacement")
+    assert (await pipe.db.get_vacancy(1)).cover_letter == original
+
+
+async def test_confirmed_non_submission_reconciles_without_retry(pipe):
+    await pipe.process(vacancy())
+    pipe.c.dry_run = False
+    assert await pipe.apps.approve(1, 1)
+    con = adapter()
+    con.submit.side_effect = TimeoutError()
+    assert await pipe.apps.apply(1, 1, con) == "UNKNOWN"
+    assert not await pipe.apps.track(1, "cancelled")
+    assert await pipe.apps.track(1, "not_sent")
+    assert not await pipe.apps.approve(1, 1)
+    await pipe.apps.apply(1, 1, con)
+    con.submit.assert_awaited_once()
+    assert (await pipe.db.one("SELECT status FROM applications"))[0] == "FAILED"
+
+
+async def test_approval_locked_while_expired_card_is_still_in_queue(pipe):
+    await pipe.process(vacancy())
+    pipe.send_card = AsyncMock(return_value=True)
+    await pipe.db.conn.execute(
+        """UPDATE workflow SET raw=json_set(raw,'$.published','2000-01-01T00:00:00Z')"""
+    )
+    await pipe.drain()
+    pipe.send_card.assert_not_awaited()
+    assert not await pipe.apps.approve(1, 1)
+
+
+async def test_do_not_revive_stale_notifications_after_completed_handoff(pipe):
+    await pipe.process(vacancy())
+    assert await pipe.apps.approve(1, 1)
+    assert await pipe.apps.apply(1, 1) == "REQUIRES_MANUAL_ACTION"
+    assert await pipe.apps.track(1, "submitted")
+    pipe.send_card = AsyncMock(return_value=True)
+    await pipe.drain()
+    pipe.send_card.assert_not_awaited()
