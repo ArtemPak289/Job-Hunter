@@ -109,12 +109,15 @@ def test_parse_vacancy_detail_html_and_has_test() -> None:
 
 def test_is_captcha_html() -> None:
     assert is_captcha_html(SAMPLE_CAPTCHA_HTML) is True
-    assert is_captcha_html("<html></html>", url="https://tashkent.hh.uz/account/captcha") is True
+    assert (
+        is_captcha_html("<html></html>", url="https://tashkent.hh.uz/account/captcha")
+        is True
+    )
     assert is_captcha_html(SAMPLE_SEARCH_HTML) is False
 
 
 @pytest.mark.parametrize("status_code", [400, 403])
-async def test_hh_poller_falls_back_to_html_on_api_400_403(
+async def test_hh_poller_stops_on_api_400_403(
     tmp_path: Path,
     status_code: int,
 ) -> None:
@@ -155,23 +158,15 @@ async def test_hh_poller_falls_back_to_html_on_api_400_403(
                 vacancy_filter=vf,
                 on_vacancy=on_vacancy,
                 api_client=api_client,
-                web_client=web_client,
             )
-            found = await poller.poll_once()
+            with pytest.raises(httpx.HTTPStatusError) as failure:
+                await poller.poll_once()
+            assert failure.value.response.status_code == status_code
         finally:
             await api_client.aclose()
             await web_client.aclose()
 
-    assert poller.last_poll_mode == "html_fallback"
-    assert found == 1
-    assert len(collected) == 1
-    vac = collected[0]
-    assert vac.external_id == "111222333"
-    assert vac.title == "Junior Java Developer"
-    assert vac.company == "ANORBANK"
-    assert vac.url == "https://tashkent.hh.uz/vacancy/111222333"
-    assert "Camunda BPMN" in vac.raw_text
-    assert "Навыки: Java, Spring Boot, PostgreSQL" in vac.raw_text
+    assert collected == []
 
 
 def test_playwright_applier_and_apply_button_visibility(tmp_path: Path) -> None:
@@ -200,9 +195,13 @@ def test_playwright_applier_and_apply_button_visibility(tmp_path: Path) -> None:
     labels_no_state = [btn.text for row in kb_no_state.inline_keyboard for btn in row]
     assert "🚀 Откликнуться на hh" not in labels_no_state
 
-    # With hh_state.json -> button visible
+    # Browser state does not establish permission
     state_file.write_text('{"cookies": [], "origins": []}', encoding="utf-8")
-    assert applier.is_available() is True
-    kb_with_state = build_vacancy_keyboard(vacancy, can_auto_apply=applier.is_available())
-    labels_with_state = [btn.text for row in kb_with_state.inline_keyboard for btn in row]
-    assert "🚀 Откликнуться на hh" in labels_with_state
+    assert applier.is_available() is False
+    kb_with_state = build_vacancy_keyboard(
+        vacancy, can_auto_apply=applier.is_available()
+    )
+    labels_with_state = [
+        btn.text for row in kb_with_state.inline_keyboard for btn in row
+    ]
+    assert "🚀 Откликнуться на hh" not in labels_with_state

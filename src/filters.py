@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
+from typing import Any
 
 import yaml
 
@@ -136,7 +137,8 @@ class VacancyFilter:
             for kw in self.include
         ]
         self._exclude_title_patterns = [
-            (kw, _compile_keyword(kw, case_sensitive=False)) for kw in self.exclude_title
+            (kw, _compile_keyword(kw, case_sensitive=False))
+            for kw in self.exclude_title
         ]
         self._exclude_body_patterns = [
             (kw, _compile_keyword(kw, case_sensitive=False)) for kw in self.exclude_body
@@ -207,7 +209,9 @@ class VacancyFilter:
         # 3. hh.ru experience id check (if provided)
         if experience and self.allowed_hh_experience:
             if experience not in self.allowed_hh_experience:
-                return FilterResult(matched=False, reason=f"excluded_experience:{experience}")
+                return FilterResult(
+                    matched=False, reason=f"excluded_experience:{experience}"
+                )
 
         # 4. Explicit years-of-experience requirement check
         if self.max_required_years is not None and combined:
@@ -247,7 +251,11 @@ class VacancyFilter:
                     seen.add(kw)
 
         if not matched_keywords:
-            reason = "missing_dev_title_indicator" if gated_skipped else "no_include_keywords"
+            reason = (
+                "missing_dev_title_indicator"
+                if gated_skipped
+                else "no_include_keywords"
+            )
             return FilterResult(matched=False, reason=reason)
 
         return FilterResult(
@@ -262,10 +270,12 @@ class VacancyFilter:
         raw_text: str = "",
         experience: str | None = None,
     ) -> bool:
-        return self.evaluate(title=title, raw_text=raw_text, experience=experience).matched
+        return self.evaluate(
+            title=title, raw_text=raw_text, experience=experience
+        ).matched
 
 
-def _read_filter_yaml(path: Path) -> dict[str, object]:
+def _read_filter_yaml(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     if not isinstance(data, dict):

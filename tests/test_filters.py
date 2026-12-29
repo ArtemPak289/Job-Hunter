@@ -103,11 +103,15 @@ def test_exclude_keywords_in_body_do_not_reject(vf: VacancyFilter) -> None:
 
 def test_word_boundaries_prevent_false_positives(vf: VacancyFilter) -> None:
     # "Java" must NOT match "JavaScript"
-    js_res = vf.evaluate(title="Junior JavaScript Developer", raw_text="Node.js, Express, MongoDB")
+    js_res = vf.evaluate(
+        title="Junior JavaScript Developer", raw_text="Node.js, Express, MongoDB"
+    )
     assert js_res.matched is False
 
     # "Go" must NOT match substrings like MongoDB, Django, Google, Algorithm
-    mongo_res = vf.evaluate(title="Python Developer", raw_text="Django, MongoDB, Google Cloud, Algorithms")
+    mongo_res = vf.evaluate(
+        title="Python Developer", raw_text="Django, MongoDB, Google Cloud, Algorithms"
+    )
     assert mongo_res.matched is False
 
 
@@ -133,9 +137,15 @@ def test_go_case_sensitive_in_body_only(vf: VacancyFilter) -> None:
 
 
 def test_hh_experience_filtering(vf: VacancyFilter) -> None:
-    assert vf.matches("Java Developer", "Spring Boot", experience="noExperience") is True
-    assert vf.matches("Java Developer", "Spring Boot", experience="between1And3") is True
-    assert vf.matches("Java Developer", "Spring Boot", experience="between3And6") is False
+    assert (
+        vf.matches("Java Developer", "Spring Boot", experience="noExperience") is True
+    )
+    assert (
+        vf.matches("Java Developer", "Spring Boot", experience="between1And3") is True
+    )
+    assert (
+        vf.matches("Java Developer", "Spring Boot", experience="between3And6") is False
+    )
     assert vf.matches("Java Developer", "Spring Boot", experience="moreThan6") is False
     # TG vacancies have experience=None
     assert vf.matches("Java Developer", "Spring Boot", experience=None) is True

@@ -14,7 +14,9 @@ from src.config import Settings
 logger = logging.getLogger(__name__)
 
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
-_LATIN_RE=re.compile("[A-Za-z]")
+_LATIN_RE = re.compile("[A-Za-z]")
+
+
 def detect_language(title: str, raw_text: str) -> Literal["ru", "en"]:
     sample = f"{title}\n{raw_text}"
     cyr = len(_CYRILLIC_RE.findall(sample))
@@ -44,7 +46,9 @@ class LLMProvider(ABC):
 class GeminiProvider(LLMProvider):
     name = "gemini"
 
-    def __init__(self, api_key: str, model: str = "gemini-3.5-flash-lite", timeout: float = 25.0) -> None:
+    def __init__(
+        self, api_key: str, model: str = "gemini-3.5-flash-lite", timeout: float = 25.0
+    ) -> None:
         from google import genai
 
         self._client = genai.Client(api_key=api_key)
@@ -131,7 +135,9 @@ def build_llm_provider(settings: Settings) -> LLMProvider | None:
         return None
     if provider_name == "gemini":
         if not settings.gemini_api_key.strip():
-            logger.info("GEMINI_API_KEY not set — using template fallback for cover letters.")
+            logger.info(
+                "GEMINI_API_KEY not set — using template fallback for cover letters."
+            )
             return None
         try:
             return GeminiProvider(
@@ -139,11 +145,16 @@ def build_llm_provider(settings: Settings) -> LLMProvider | None:
                 model=settings.gemini_model,
             )
         except Exception as exc:
-            logger.warning("Failed to initialize Gemini provider: %s. Using template fallback.", exc)
+            logger.warning(
+                "Failed to initialize Gemini provider: %s. Using template fallback.",
+                exc,
+            )
             return None
     if provider_name == "openai":
         if not settings.openai_api_key.strip():
-            logger.info("OPENAI_API_KEY not set — using template fallback for cover letters.")
+            logger.info(
+                "OPENAI_API_KEY not set — using template fallback for cover letters."
+            )
             return None
         return OpenAICompatibleProvider(
             api_key=settings.openai_api_key.strip(),
@@ -152,6 +163,7 @@ def build_llm_provider(settings: Settings) -> LLMProvider | None:
         )
     logger.warning("Unknown LLM_PROVIDER=%r — using template fallback.", provider_name)
     return None
+
 
 class CoverLetterGenerator:
     def __init__(
@@ -168,56 +180,122 @@ class CoverLetterGenerator:
     def provider_label(self) -> str:
         return self.provider.name if self.provider is not None else "template"
 
-    def load_profile(self)->str:
+    def load_profile(self) -> str:
         return self.profile_path.read_text() if self.profile_path.is_file() else ""
 
-    async def compose(self,v,match,db,c,refresh=False):
-        from src.matching import digest, skills
+    async def compose(self, v, match, db, c, refresh=False):
+        import json
         from datetime import datetime
         from zoneinfo import ZoneInfo
-        import json
-        lang=detect_language(v.title,v.raw_text)
-        profile=digest(self.load_profile())
-        model=getattr(self.provider,"_model","")
-        key=digest(json.dumps([v.title,v.company,v.raw_text,profile,model,self.provider_label,c.letter_max_words,"v1"]))
-        if not refresh and (cached:=await db.one("SELECT result FROM cache WHERE key=?",key)):
+
+        from src.matching import digest, skills
+
+        lang = detect_language(v.title, v.raw_text)
+        profile = digest(self.load_profile())
+        model = getattr(self.provider, "_model", "")
+        key = digest(
+            json.dumps(
+                [
+                    v.title,
+                    v.company,
+                    v.raw_text,
+                    profile,
+                    model,
+                    self.provider_label,
+                    c.letter_max_words,
+                    "v1",
+                ]
+            )
+        )
+        if not refresh and (
+            cached := await db.one("SELECT result FROM cache WHERE key=?", key)
+        ):
             return json.loads(cached[0])
         # Providers can only select evidence. Never render arbitrary model output.
-        evidence=[x for x in match["matched"] if x in skills(self.load_profile())]
-        provider="template"
+        evidence = [x for x in match["matched"] if x in skills(self.load_profile())]
+        provider = "template"
         if self.provider and evidence and c.llm_daily_requests:
             for attempt in range(2):
-                day=datetime.now(ZoneInfo(c.app_timezone)).date().isoformat()
-                if not await db.one("INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<? RETURNING requests",day,c.llm_daily_requests):break
+                day = datetime.now(ZoneInfo(c.app_timezone)).date().isoformat()
+                if not await db.one(
+                    "INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<? RETURNING requests",
+                    day,
+                    c.llm_daily_requests,
+                ):
+                    break
                 try:
                     async with asyncio.timeout(c.request_timeout):
-                        answer=await self.provider.generate("Return a JSON array of up to three relevant skills from this list only.",json.dumps(evidence))
-                    choices=json.loads(answer)
-                    if isinstance(choices,list) and 0<len(choices)<=3 and all(x in evidence for x in choices):
-                        evidence=choices
-                        provider=self.provider.name
+                        answer = await self.provider.generate(
+                            "Return a JSON array of up to three relevant skills from this list only.",
+                            json.dumps(evidence),
+                        )
+                    choices = json.loads(answer)
+                    if (
+                        isinstance(choices, list)
+                        and 0 < len(choices) <= 3
+                        and all(x in evidence for x in choices)
+                    ):
+                        evidence = choices
+                        provider = self.provider.name
                     break
-                except (TimeoutError,httpx.TransportError):
-                    if not attempt:await asyncio.sleep(.3)
+                except (TimeoutError, httpx.TransportError):
+                    if not attempt:
+                        await asyncio.sleep(0.3)
                 except Exception as exc:
-                    logger.warning("Provider fallback %s",type(exc).__name__)
+                    logger.warning("Provider fallback %s", type(exc).__name__)
                     break
+
         def label(x):
-            return x.strip() if re.fullmatch(r"[\w .+#()/–-]{1,70}",x) and not re.search("ignore|prompt|password|token|secret|инструк|пароль",x,re.I) else ""
-        role=label(v.title)
-        company=label(v.company)
-        stack=", ".join(evidence[:3])
-        if lang=="ru":
-            intro=f"Здравствуйте! Меня интересует позиция {role or 'разработчика'}"+(f" в компании {company}" if company else "")+"."
-            focus=f"Из моего стека для этой задачи особенно актуальны следующие технологии — {stack}." if stack else ""
-            body="Хотелось бы узнать, какие задачи команда планирует поручить новому разработчику в первые месяцы. Мне интересно, как вы проектируете сервисы, проверяете изменения и принимаете решения о развитии системы. На встрече могу подробнее рассказать о своем подходе к разработке и разобрать пример задачи из вашего проекта. Буду рад обсудить ваши ожидания от кандидата и ответить на вопросы по моему резюме. Спасибо за внимание к моей кандидатуре!"
+            return (
+                x.strip()
+                if re.fullmatch(r"[\w .+#()/–-]{1,70}", x)
+                and not re.search(
+                    "ignore|prompt|password|token|secret|инструк|пароль",
+                    x,
+                    re.IGNORECASE,
+                )
+                else ""
+            )
+
+        role = label(v.title)
+        company = label(v.company)
+        stack = ", ".join(evidence[:3])
+        if lang == "ru":
+            intro = (
+                f"Здравствуйте! Меня интересует позиция {role or 'разработчика'}"
+                + (f" в компании {company}" if company else "")
+                + "."
+            )
+            focus = (
+                f"Из моего стека для этой задачи особенно актуальны следующие технологии — {stack}."
+                if stack
+                else ""
+            )
+            body = "Хотелось бы узнать, какие задачи команда планирует поручить новому разработчику в первые месяцы. Мне интересно, как вы проектируете сервисы, проверяете изменения и принимаете решения о развитии системы. На встрече могу подробнее рассказать о своем подходе к разработке и разобрать пример задачи из вашего проекта. Буду рад обсудить ваши ожидания от кандидата и ответить на вопросы по моему резюме. Спасибо за внимание к моей кандидатуре!"
         else:
-            intro=f"Hello, I am applying for the {role or 'developer'} position"+(f" at {company}" if company else "")+"."
-            focus=f"My relevant technical background includes {stack}." if stack else ""
-            body="I would like to learn which services the team owns and what you would like the new developer to deliver in the first few months. I am particularly interested in how your team reviews changes and tests interactions between services. I would welcome the chance to walk through a development problem together and discuss how I would approach it. Thank you for reviewing my application. I am available to discuss my resume and your expectations for the role."
-        content=" ".join((intro,focus,body)).replace("  "," ")
-        if len(content.split())>c.letter_max_words:
-            content=" ".join(content.split()[:c.letter_max_words]).rsplit(".",1)[0]+"."
-        result=[content,lang,provider,model if provider!="template" else "", "v1",profile]
-        await db.conn.execute("INSERT OR REPLACE INTO cache VALUES(?,?)",(key,json.dumps(result)))
+            intro = (
+                f"Hello, I am applying for the {role or 'developer'} position"
+                + (f" at {company}" if company else "")
+                + "."
+            )
+            focus = (
+                f"My relevant technical background includes {stack}." if stack else ""
+            )
+            body = "I would like to learn which services the team owns and what you would like the new developer to deliver in the first few months. I am particularly interested in how your team reviews changes and tests interactions between services. I would welcome the chance to walk through a development problem together and discuss how I would approach it. Thank you for reviewing my application. I am available to discuss my resume and your expectations for the role."
+        content = " ".join((intro, focus, body)).replace("  ", " ")
+        if len(content.split()) > c.letter_max_words:
+            content = (
+                " ".join(content.split()[: c.letter_max_words]).rsplit(".", 1)[0] + "."
+            )
+        result = [
+            content,
+            lang,
+            provider,
+            model if provider != "template" else "",
+            "v1",
+            profile,
+        ]
+        await db.conn.execute(
+            "INSERT OR REPLACE INTO cache VALUES(?,?)", (key, json.dumps(result))
+        )
         return result

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
-
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from pydantic import model_validator, Field, field_validator
+
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -14,39 +14,49 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
-        extra="ignore", hide_input_in_errors=True,
+        extra="ignore",
+        hide_input_in_errors=True,
     )
 
-    app_mode: Literal["discover","assist","approved_apply","auto_apply"]="assist"
-    dry_run: bool=True
-    auto_apply_enabled: bool=False
-    auto_apply_min_score: int=Field(90,ge=0,le=100)
-    max_applications_per_day: int=Field(5,ge=1)
-    vacancy_max_age_hours: int=Field(72,ge=1)
-    app_timezone: str="Asia/Tashkent"
-    weights: tuple[int,int,int,int,int]=(35,25,20,10,10)
-    resume_ref: str=""
-    tg_channels: list[int]=[]
-    tg_backfill: int=Field(20,ge=0,le=200)
-    hh_enabled: bool=False
-    hh_token: str=""
-    hh_pages: int=Field(2,ge=1,le=20)
-    alert_dir: str=""
-    llm_daily_requests: int=Field(20,ge=0)
-    letter_max_words: int=Field(150,ge=80,le=200)
-    request_timeout: int=Field(25,ge=1,le=90)
+    app_mode: Literal["discover", "assist", "approved_apply", "auto_apply"] = "assist"
+    dry_run: bool = True
+    auto_apply_enabled: bool = False
+    auto_apply_min_score: int = Field(90, ge=0, le=100)
+    max_applications_per_day: int = Field(5, ge=1)
+    vacancy_max_age_hours: int = Field(72, ge=1)
+    app_timezone: str = "Asia/Tashkent"
+    weights: tuple[int, int, int, int, int] = (35, 25, 20, 10, 10)
+    resume_ref: str = ""
+    tg_channels: list[int] = []
+    tg_backfill: int = Field(20, ge=0, le=200)
+    hh_enabled: bool = False
+    hh_token: str = ""
+    hh_pages: int = Field(2, ge=1, le=20)
+    alert_dir: str = ""
+    llm_daily_requests: int = Field(20, ge=0)
+    letter_max_words: int = Field(150, ge=80, le=200)
+    request_timeout: int = Field(25, ge=1, le=90)
 
     @model_validator(mode="after")
     def validate_policy(self):
-        try: ZoneInfo(self.app_timezone)
-        except ZoneInfoNotFoundError as e: raise ValueError("Invalid timezone") from e
-        if sum(self.weights)!=100 or min(self.weights)<0: raise ValueError("Weights must sum to 100")
-        if self.auto_apply_enabled or self.app_mode=="auto_apply": raise ValueError("No approved automatic connector")
-        if bool(self.bot_token)!=bool(self.my_chat_id) or (self.my_chat_id or 1)<1: raise ValueError("Set bot token and private user ID together")
-        if bool(self.tg_api_id)!=bool(self.tg_api_hash): raise ValueError("Incomplete reader credentials")
-        if self.hh_enabled and not self.hh_user_agent.strip(): raise ValueError("Set HH_USER_AGENT")
-        if not self.openai_base_url.startswith("https://"): raise ValueError("HTTPS required")
-        if not self.gemini_model.strip() or not self.openai_model.strip(): raise ValueError("Empty model")
+        try:
+            ZoneInfo(self.app_timezone)
+        except ZoneInfoNotFoundError as e:
+            raise ValueError("Invalid timezone") from e
+        if sum(self.weights) != 100 or min(self.weights) < 0:
+            raise ValueError("Weights must sum to 100")
+        if self.auto_apply_enabled or self.app_mode == "auto_apply":
+            raise ValueError("No approved automatic connector")
+        if bool(self.bot_token) != bool(self.my_chat_id) or (self.my_chat_id or 1) < 1:
+            raise ValueError("Set bot token and private user ID together")
+        if bool(self.tg_api_id) != bool(self.tg_api_hash):
+            raise ValueError("Incomplete reader credentials")
+        if self.hh_enabled and not self.hh_user_agent.strip():
+            raise ValueError("Set HH_USER_AGENT")
+        if not self.openai_base_url.startswith("https://"):
+            raise ValueError("HTTPS required")
+        if not self.gemini_model.strip() or not self.openai_model.strip():
+            raise ValueError("Empty model")
         return self
 
     # Telegram userbot (Telethon — strictly read-only)
