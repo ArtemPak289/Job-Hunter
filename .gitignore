@@ -1,0 +1,31 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Telegram userbot session files
+*.session*
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# hh.uz Playwright session state
+hh_state.json
+
+# Virtual environments
+.venv/
+venv/
+
+# Python cache & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# OS & logs
+.DS_Store
+*.log

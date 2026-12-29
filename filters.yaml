@@ -1,0 +1,99 @@
+# Ключевые слова для отбора вакансий (ищутся по границам слов)
+include:
+  - Java
+  - Spring
+  - Spring Boot
+  - Camunda
+  - BPMN
+  - Go
+  - Golang
+  - Backend
+  - Бэкенд
+
+# Слова, для которых требуется хотя бы один признак разработки в заголовке
+# (чтобы BPMN/Backend в описании не цепляли аналитиков, рекрутеров, учителей и т. п.)
+require_dev_title_for:
+  - BPMN
+  - Backend
+  - Бэкенд
+
+# Признаки разработки в заголовке вакансии (без учёта регистра, по границам слов)
+title_dev_indicators:
+  - разработчик
+  - developer
+  - engineer
+  - инженер
+  - программист
+  - backend
+  - бэкенд
+  - java
+  - go
+  - golang
+  - bpm-инженер
+
+# Слова, которые в тексте описания проверяются с учётом регистра
+# (чтобы английский глагол "go" в описании не давал ложных совпадений)
+# В заголовке вакансии они по-прежнему ищутся без учёта регистра.
+case_sensitive_in_body:
+  - Go
+
+# Стоп-слова ТОЛЬКО в заголовке вакансии (без учёта регистра)
+# Указаны и латинская "1C", и кириллическая "1С".
+exclude_title:
+  - Senior
+  - Lead
+  - Staff
+  - Principal
+  - Team Lead
+  - Architect
+  - 1C
+  - 1С
+  - Frontend
+  - React
+  - Vue
+  - Flutter
+  - iOS
+  - Android
+  - PHP
+  - Ruby
+  - QA Manual
+  - Manual QA
+  - рекрутер
+  - recruiter
+  - hr
+  - аналитик
+  - analyst
+  - менеджер
+  - manager
+  - seo
+  - писатель
+  - writer
+  - преподаватель
+  - учитель
+  - teacher
+  - .net
+  - c#
+  - data engineer
+  - qa
+  - тестировщик
+  - по тестированию
+  - sdet
+  - in test
+  - fullstack
+  - full-stack
+  - игр
+  - game
+  - бизнес-процессов
+  - bpm-аналитик
+
+# Стоп-слова в заголовке и тексте вакансии (при необходимости)
+exclude_body: []
+
+# Допустимые значения experience.id из API hh.ru
+allowed_hh_experience:
+  - noExperience
+  - between1And3
+
+# Максимальный явно требуемый опыт (лет) по тексту вакансии
+# Диапазоны вроде "1-3 года" оцениваются по нижней границе (1 <= 3 -> проходит).
+max_required_years: 3
