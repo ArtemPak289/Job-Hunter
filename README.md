@@ -6,6 +6,10 @@ A single-user Python 3.12+ job assistant for Java and Go backend roles. Import a
 
 [Подключение HH, LinkedIn через iCloud или Apple Mail и фоновый запуск на Mac](docs/CONNECT_RU.md). Создай папку JobHunter в iCloud Mail, настрой доставку LinkedIn Jobs в эту папку и выполни `uv run --locked python -m scripts.connect_sources --icloud`. Используй отдельный пароль приложения Apple. Хостинг не подключается автоматически.
 
+## Azure for Students
+
+[Запуск из терминала на Mac, контроль кредита и восстановление](docs/AZURE.md). Начни с `uv run --locked python -m scripts.azure_deploy --plan` после входа в Azure CLI. Только `--deploy` создаёт ресурсы. Постоянная работа может расходовать студенческий кредит.
+
 ## Local development
 
 Install [uv](https://docs.astral.sh/uv/) and use SQLite 3.38 or newer with JSON support. Run from the checkout on macOS or Linux.

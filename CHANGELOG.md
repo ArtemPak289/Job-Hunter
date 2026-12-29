@@ -20,3 +20,6 @@
 ## Source setup and local startup
 - Add an interactive HH and mail setup tool. Import LinkedIn alerts from iCloud using read-only IMAP or local Apple Mail. Retain .eml support.
 - Accept direct LinkedIn /comm/jobs/view links, show mail status and expose optional per-user macOS startup.
+
+## Azure for Students
+- Add Mac preflight, deployment and status commands, Bicep, Docker installation, restricted SSH, Blob backups, health alerts and CI-gated updates with rollback. Keep manual applications, disable model requests on Azure and require an enabled student spending limit. See [Azure setup](docs/AZURE.md) before consuming credit.
