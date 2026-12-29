@@ -31,3 +31,6 @@ docker compose up -d --no-build --wait --wait-timeout 90
 ```
 
 Seed the profile as above between building and starting. Do not turn off certificate verification. External runtime integrations also require normal network access and a trusted certificate chain.
+
+## Source activation and hosting
+Use [the connection guide](CONNECT_RU.md) on macOS. For Docker, supply HH_ENABLED, HH_USER_AGENT, optional HH_TOKEN and ICLOUD_ENABLED, ICLOUD_USER, ICLOUD_APP_PASSWORD through the protected environment. Keep APPLE_MAIL_ENABLED=false in Linux. The interactive setup and launch agent are native utilities. No incoming HTTP service exists. A host must support continuous background execution, a persistent writable volume, outbound HTTPS, Telegram connectivity and IMAPS for iCloud. No third-party hosting plan or trial has been activated. A local launch agent runs only in a logged-in, awake macOS session.

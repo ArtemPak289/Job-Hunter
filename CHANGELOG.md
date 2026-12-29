@@ -16,3 +16,7 @@
 - Added local LinkedIn mail import, Telegram backfill and edits, and API-only HH discovery.
 - Restricted Telegram access and profile disclosure. Removed automated browser responses and fallback scraping on denial.
 - Added locked Python dependencies, failure tests, offline smoke checks, CI and non-root Compose deployment.
+
+## Source setup and local startup
+- Add an interactive HH and mail setup tool. Import LinkedIn alerts from iCloud using read-only IMAP or local Apple Mail. Retain .eml support.
+- Accept direct LinkedIn /comm/jobs/view links, show mail status and expose optional per-user macOS startup.

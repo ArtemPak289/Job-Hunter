@@ -22,3 +22,6 @@ One process owns the database. Pending notifications may repeat after interrupti
 
 ## Manual vacancy feed
 The owner now handles the entire submission outside the bot. The current verification run passed 185 tests, no skips, 88.57% overall and 91% combined core coverage. Locked sync, Ruff, formatting, mypy (22 files), two-start smoke, Compose config, image rebuild, health and stop passed. The previous v3 schema remains compatible. Back up before restart because older pending recommendations are rescored. Read the opt-in translation policy before sending any text to a provider. Telegram translation availability, delivery and model quality still require an authorized live check.
+
+## HH and LinkedIn connections
+The updated suite passed 199 tests with no skips, 88.30% overall coverage and 91% combined core coverage. Ruff lint, formatting, locked sync, mypy on src and scripts, the local restart test, Compose config, build, health and shutdown succeeded. New tests use mocked HH, IMAP, Apple Mail and launchctl. No production credentials or Apple events were used. See [setup](CONNECT_RU.md) for live activation and [blockers](BLOCKERS.md) for deployment limits.
