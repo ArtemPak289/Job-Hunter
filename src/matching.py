@@ -34,7 +34,7 @@ def canonical(url: str | None) -> str | None:
     ):
         return "https://hh.ru" + path
     if host in {"www.linkedin.com", "linkedin.com"} and (
-        m := re.fullmatch(r"/jobs/view/(?:.*-)?(\d+)", path)
+        m := re.fullmatch(r"/(?:comm/)?jobs/view/(?:[^/]*-)?(\d+)", path)
     ):
         return "https://www.linkedin.com/jobs/view/" + m[1]
     if host == "t.me" and re.fullmatch(r"/(?:c/)?\w+/\d+", path):

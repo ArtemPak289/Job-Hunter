@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     hh_token: str = Field(default="", repr=False)
     hh_pages: int = Field(2, ge=1, le=20)
     alert_dir: str = ""
+    apple_mail_enabled: bool = False
     llm_daily_requests: int = Field(20, ge=0)
     letter_max_words: int = Field(150, ge=80, le=200)
     request_timeout: int = Field(25, ge=1, le=90)

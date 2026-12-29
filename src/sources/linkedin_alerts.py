@@ -69,7 +69,7 @@ def _extract(text: str, kind: str):
             )
     else:
         for m in re.finditer(
-            r"(?m)^([^\n]+)\n([^\n]+)\n([^\n]+)\n(https://(?:www\.)?linkedin\.com/jobs/view/\S+)",
+            r"(?m)^([^\n]+)\n([^\n]+)\n([^\n]+)\n(https://(?:www\.)?linkedin\.com/(?:comm/)?jobs/view/\S+)",
             text.replace("\r", ""),
         ):
             url = canonical(m[4])

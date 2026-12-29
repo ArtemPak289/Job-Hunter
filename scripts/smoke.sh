@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 dir=$(mktemp -d)
 export DB_PATH="$dir/smoke.db" ALERT_DIR="$dir"
-export TG_API_ID="" TG_API_HASH="" BOT_TOKEN="" MY_CHAT_ID="" HH_ENABLED=false
+export TG_API_ID="" TG_API_HASH="" BOT_TOKEN="" MY_CHAT_ID="" HH_ENABLED=false APPLE_MAIL_ENABLED=false
 export APP_MODE=assist DRY_RUN=true AUTO_APPLY_ENABLED=false LLM_PROVIDER=none
 cat >"$dir/alert.eml" <<'MAIL'
 Content-Type: text/plain

@@ -18,6 +18,7 @@ SOURCES = {
     "tg": "Telegram",
     "hh": "HeadHunter",
     "linkedin": "LinkedIn",
+    "linkedin_eml": "LinkedIn (.eml)",
     "bot": "Бот",
     "digest": "Сводка",
     "worker": "Обработка",
