@@ -28,6 +28,8 @@ def parse_mail(data: bytes):
             ):
                 continue
             card = a.find_parent(["article", "td", "li", "tr"]) or a.parent
+            if card is None:
+                continue
             lines = list(card.stripped_strings)
             rest = lines[lines.index(title) + 1 :] if title in lines else []
             info = rest[0].split(" · ", 1) if rest else []
@@ -44,7 +46,9 @@ def parse_mail(data: bytes):
                 else rest[1]
                 if len(rest) > 1
                 else None,
-                published=date.get("datetime") if date else None,
+                published=str(date.get("datetime"))
+                if date and date.get("datetime")
+                else None,
             )
     else:
         for m in re.finditer(

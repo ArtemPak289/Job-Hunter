@@ -182,7 +182,7 @@ def _parse_initial_state_vacancies(soup: BeautifulSoup) -> list[dict[str, Any]]:
 def parse_search_results_html(html_text: str) -> list[dict[str, Any]]:
     """Parse vacancy cards from tashkent.hh.uz/search/vacancy HTML."""
     soup = BeautifulSoup(html_text, "html.parser")
-    cards = soup.select('[data-qa="vacancy-serp__vacancy"]')
+    cards = list(soup.select('[data-qa="vacancy-serp__vacancy"]'))
     if not cards:
         cards = [
             el
@@ -190,7 +190,7 @@ def parse_search_results_html(html_text: str) -> list[dict[str, Any]]:
             if el.find("a", href=_VACANCY_ID_RE)
         ]
     if not cards:
-        cards = soup.select("div.serp-item")
+        cards = list(soup.select("div.serp-item"))
 
     results: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -332,7 +332,7 @@ class HHPoller:
         seen = set()
         count = 0
         for scope in ({"area": self.c.hh_area_id}, {"schedule": "remote"}):
-            for experience in sorted(self.experience) or [None]:
+            for experience in sorted(self.experience) or [""]:
                 for page in range(self.c.hh_pages):
                     params = dict(
                         scope,

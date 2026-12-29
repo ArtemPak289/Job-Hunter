@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+
 from telethon import TelegramClient
 
 from src.config import load_settings

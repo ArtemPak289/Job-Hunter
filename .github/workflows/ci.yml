@@ -1,0 +1,23 @@
+name: Job Hunter
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      DRY_RUN: "true"
+      AUTO_APPLY_ENABLED: "false"
+      HH_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --python 3.12
+      - run: uv run --locked ruff check src tests scripts
+      - run: uv run --locked ruff format --check src tests scripts
+      - run: uv run --locked mypy src
+      - run: uv run --locked pytest -q --cov=src.applications --cov=src.pipeline --cov=src.matching --cov-fail-under=80
+      - run: uv run --locked bash scripts/smoke.sh
+      - run: docker compose config -q && docker compose up --build -d --wait --wait-timeout 90
+      - run: docker compose stop
+        if: always()

@@ -34,7 +34,7 @@ class Applications:
         )
 
     async def revise(self, i: int, revision: int, letter: list[str]) -> bool:
-        if not letter[0].strip() or len(letter[0]) > 2500:
+        if len(letter) != 6 or not letter[0].strip() or len(letter[0]) > 2500:
             return False
         return bool(
             await self.db.one(

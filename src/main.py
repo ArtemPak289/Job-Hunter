@@ -134,6 +134,7 @@ async def run():
                     await db.put("digest", day)
 
         async def polling():
+            assert bot is not None
             await bot.dp.start_polling(
                 bot.bot,
                 handle_signals=False,

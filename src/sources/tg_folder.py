@@ -306,7 +306,7 @@ class TGFolderListener:
         if not self._client or not self._client.is_connected():
             self._handler_registered = False
             await self.start()
-        if not self.authorized:
+        if self._client is None or not self.authorized:
             raise PermissionError()
         if self.settings.tg_backfill:
             for chat in self.monitored_chats:

@@ -1,0 +1,18 @@
+services:
+  hunter:
+    build: .
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DB_PATH: /app/data/job_radar.db
+      TG_SESSION_NAME: /app/data/tg_userbot
+    volumes:
+      - jobs:/app/data
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+volumes:
+  jobs:
