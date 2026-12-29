@@ -14,12 +14,17 @@ def digest(value: str) -> str:
 
 
 def canonical(url: str | None) -> str | None:
-    if not url or re.search(r"[\s\\]", url):
+    if not url or re.search(r"[\s\\\x00-\x1f\x7f]", url):
         return None
     try:
         u = urlsplit(url)
         host = u.hostname or ""
-        if not host or u.scheme != "https" or u.username or u.port not in (443, None):
+        if (
+            not host
+            or u.scheme != "https"
+            or u.username is not None
+            or u.port not in (443, None)
+        ):
             return None
     except ValueError:
         return None
@@ -153,6 +158,7 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
             warnings.append("Invalid publication date")
     else:
         warnings.append("Publication date unknown")
+    location = (v.location or "").casefold().replace("toshkent", "tashkent")
     factors = (
         1
         if {"Java", "Spring Boot"} & set(matched)
@@ -166,7 +172,8 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
         1
         if v.eligible
         or any(
-            x.casefold() in (v.location or "").casefold() for x in c.candidate_cities
+            x.casefold().replace("toshkent", "tashkent") in location
+            for x in c.candidate_cities
         )
         else 0.5,
         1

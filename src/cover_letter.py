@@ -239,6 +239,7 @@ class CoverLetterGenerator:
                     profile,
                     model,
                     self.provider_label,
+                    c.translate_uz_with_llm,
                     c.letter_max_words,
                     "v4",
                     match["matched"],
@@ -263,7 +264,13 @@ class CoverLetterGenerator:
         known = verified_skills(profile_text)
         evidence = [x for x in match["matched"] if x in known]
         provider = "template"
-        if self.provider and evidence and c.request_limit:
+        # In translation mode reserve the daily quota for listing text.
+        if (
+            self.provider
+            and evidence
+            and c.request_limit
+            and not c.translate_uz_with_llm
+        ):
             for attempt in range(2):
                 if not await reserve_request(db, c):
                     break
@@ -318,8 +325,10 @@ class CoverLetterGenerator:
         if not role:
             stack_name = next((x for x in ("Java", "Go") if x in match["matched"]), "")
             role = (
-                stack_name + ("-разработчика" if lang == "ru" else " developer")
-            ).strip(" -")
+                (stack_name + "-разработчик" if stack_name else "Разработчик")
+                if lang == "ru"
+                else (stack_name + " developer").strip()
+            )
         # Use the full verified match for profile excerpts, prioritizing the position's stack.
         ordered = sorted(
             match["matched"],
@@ -375,7 +384,9 @@ class CoverLetterGenerator:
             "v4",
             profile,
         ]
-        if not refresh and (provider != "template" or not self.provider):
+        if not refresh and (
+            provider != "template" or not self.provider or c.translate_uz_with_llm
+        ):
             await db.conn.execute(
                 "INSERT OR REPLACE INTO cache VALUES(?,?)", (key, json.dumps(result))
             )

@@ -393,7 +393,7 @@ class TGFolderListener:
         if not post_reason(title, raw_text):
             title = field(
                 "вакансия|позиция|должность|role|position|lavozim|вакансия номи|лавозим"
-            ) or extract_tg_title(role_line(raw_text) or title)
+            ) or extract_tg_title(role_line(title) or role_line(raw_text) or title)
         work_format = field(
             "format|формат(?: работы)?|work format|ish (?:turi|formati)|иш тури"
         )

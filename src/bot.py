@@ -110,7 +110,7 @@ class JobRadarBot:
         else:
             await self.db.put("menu_error", "")
 
-    async def send_vacancy_card(self, v, source_name=""):
+    async def send_vacancy_card(self, v, source_name=None):
         r = await self.details(v.id)
         if not r:
             return await self.send(f"Архив · #{v.id} {v.title}")
@@ -131,8 +131,17 @@ class JobRadarBot:
             )
         )
         translation = None
-        if uzbek(raw.title + "\n" + raw.raw_text):
+        if self.c.app_mode != "discover" and uzbek(raw.title + "\n" + raw.raw_text):
             translation = await self.translator.russian(raw)
+            # An edit, skip or manual confirmation can arrive during translation.
+            if source_name is not None and not await self.db.one(
+                """SELECT 1 FROM workflow w JOIN applications a USING(id)
+                   WHERE id=? AND phase='done' AND delivery='sending' AND revision=?
+                   AND a.status IN ('PENDING_APPROVAL','APPROVED')""",
+                v.id,
+                r["revision"],
+            ):
+                return None
         markup = build_vacancy_keyboard(
             v,
             revision=r["revision"],
@@ -154,6 +163,8 @@ class JobRadarBot:
         return await self.send(text, parse_mode="HTML", reply_markup=markup)
 
     async def translation(self, r):
+        if self.c.app_mode == "discover":
+            return await self.send("В режиме сбора перевод выключен.")
         result = await self.translator.russian(RawVacancy(**json.loads(r["raw"])))
         if result:
             return await self.send(
@@ -172,7 +183,19 @@ class JobRadarBot:
             return
         if cmd == "/search" and not arg:
             return await self.send(
-                "Напиши должность или компанию после команды, например /search Java"
+                "Выбери технологию или напиши должность или компанию, например /search Java",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            Button(text=name, callback_data=f"list:/search:0:{name}")
+                            for name in ("Java", "Go", "Spring")
+                        ],
+                        [
+                            Button(text=name, callback_data=f"list:/search:0:{name}")
+                            for name in ("Junior", "Стаж", "Intern")
+                        ],
+                    ]
+                ),
             )
         if len(arg.encode()) > 36:
             return await self.send("Сократи запрос до 36 байт, например /search Java")
@@ -181,7 +204,8 @@ class JobRadarBot:
                FROM vacancies v JOIN workflow w USING(id) LEFT JOIN applications a USING(id)
                WHERE instr(casefold(v.title||' '||v.company),?1)>0
                AND CASE ?2
-               WHEN '/applications' THEN a.id IS NOT NULL AND (v.status!='skipped' OR a.submitted IS NOT NULL)
+               WHEN '/applications' THEN a.submitted IS NOT NULL OR a.status IN ('UNKNOWN','REQUIRES_MANUAL_ACTION','ALREADY_APPLIED','FAILED')
+                    OR (w.phase='done' AND a.status IN ('PENDING_APPROVAL','APPROVED') AND v.status!='skipped')
                WHEN '/saved' THEN v.status='saved'
                ELSE w.phase='done' AND w.evaluation->>'score'>=60
                     AND v.status IN ('new','saved','send_failed')
@@ -346,7 +370,9 @@ class JobRadarBot:
                 "⭐ Сохранено в /saved" if action == "save" else "Пропущено"
             )
         if action == "edit":
-            return await self.send(f"/edit {i} {n} Новый текст письма")
+            return await self.send(
+                f"Скопируй команду и замени текст письма целиком.\n\n/edit {i} {n} Новый текст письма"
+            )
         if action == "regenerate":
             if i in self.regenerating or r["status"] not in {
                 "PENDING_APPROVAL",
@@ -362,7 +388,9 @@ class JobRadarBot:
                     self.c,
                     True,
                 )
-                if not await self.apps.revise(i, n, letter):
+                if await self.apps.revise(i, n, letter):
+                    await self.send(f"Письмо обновлено · /letter {i}")
+                else:
                     await self.send("Карточка устарела или закрыта")
 
             finally:

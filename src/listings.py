@@ -25,7 +25,7 @@ _ROUNDUP = re.compile(
     re.I,
 )
 _ROLE = re.compile(
-    r"\b(?:developer|dev|engineer|backend|back-end|programmer|intern\w*|разработчик\w*|"
+    r"\b(?:developer|dev|engineer|backend|back-end|programmer|intern(?:ship)?s?|разработчик\w*|"
     r"б[эе]кенд|стаж[её]р\w*|инженер\w*|программист\w*|dasturchi\w*|дастурчи\w*)\b",
     re.I,
 )
@@ -61,6 +61,12 @@ def role_line(body: str) -> str | None:
 
 
 def disqualifier(v: RawVacancy, c: Settings) -> str | None:
+    if re.search(
+        r"\b(?:python|javascript|node\.?js|php|ruby|rust|swift|ios|android|devops|frontend|data scientist)\b",
+        v.title,
+        re.I,
+    ) and not _STACK.search(v.title):
+        return "Другая специализация"
     if v.source == "tg":
         reason = post_reason(v.title, v.raw_text)
         if reason:
@@ -84,10 +90,14 @@ def disqualifier(v: RawVacancy, c: Settings) -> str | None:
     if c.allow_relocation:
         return None
     move = re.search(
-        r"\b(?:с (?:обязательной )?релокацией в|обязательн\w* (?:релокация|переезд)|"
-        r"(?:релокация|переезд) обязательн\w*|relocation (?:is )?(?:required|mandatory)|must relocate|"
+        r"\b(?:с (?:обязательной )?релокацией в|с переездом в|обязательн\w* (?:релокация|переезд)|"
+        r"(?:релокация|переезд) обязательн\w*|relocation (?:is )?(?:required|mandatory)|relocation to|must relocate|"
         r"(?:required|mandatory) relocation|ko.chib o.tish shart)\b[^\n.]{0,50}",
-        text,
+        re.sub(
+            r"(?i)\b(?:optional relocation to|no relocation required|без обязательной релокации)\b",
+            "",
+            text,
+        ),
         re.I,
     )
     cities = [x.casefold() for x in c.candidate_cities]

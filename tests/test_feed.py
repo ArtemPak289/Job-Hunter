@@ -129,3 +129,46 @@ async def test_llm_translation_opt_in_limits_and_sanitization(pipe):
     assert not await tr.russian(v)
     assert not await tr.russian(v)
     assert provider.generate.await_count == 2
+
+
+async def test_reserve_model_budget_for_uzbek_translation(pipe):
+    from src.translation import Translator
+
+    pipe.c.translate_uz_with_llm = True
+    pipe.c.llm_daily_requests = 1
+    provider = SimpleNamespace(
+        name="mock", generate=AsyncMock(return_value='{"ru":"Нужен разработчик Java"}')
+    )
+    pipe.gen.provider = provider
+    await pipe.process(vacancy())
+    provider.generate.assert_not_awaited()
+    tr = Translator(pipe.db, pipe.c, None, provider)
+    assert (
+        await tr.russian(vacancy("2", title="Java dasturchi kerak"))
+        == "Нужен разработчик Java"
+    )
+
+
+async def test_other_stack_and_multiple_roles(pipe):
+    assert not await pipe.process(vacancy(title="Junior Python developer"))
+    assert not await pipe.process(
+        vacancy(
+            "2", "tg", post_links=["https://hh.ru/vacancy/1", "https://hh.ru/vacancy/2"]
+        )
+    )
+    assert await pipe.process(vacancy("3", raw_text="Java. No relocation required."))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://:pass@hh.uz/vacancy/12",
+        "https://t.me/jobs/42\n",
+        "https://www.linkedin.com.evil.example/jobs/view/5",
+        "https://example.com/?to=https://hh.ru/vacancy/3",
+    ],
+)
+def test_no_unverified_link_buttons(url):
+    from src.presentation import source_buttons
+
+    assert not source_buttons([url])

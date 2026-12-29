@@ -288,3 +288,30 @@ async def test_help_health_and_no_translation(pipe, bot):
     ]:
         await bot.command(message(cmd))
         assert expected in bot.send.call_args.args[0]
+
+
+async def test_skip_during_translation_drops_obsolete_card(pipe, bot):
+    async def skip(_):
+        await pipe.db.update_status(1, "skipped")
+        return "Ищем разработчика"
+
+    bot.translator.russian = skip
+    pipe.send_card = bot.send_vacancy_card
+    await pipe.process(vacancy(source="tg", title="Java dasturchi kerak"))
+    bot.send.assert_not_called()
+    assert (await pipe.db.one("SELECT delivery FROM workflow"))[0] == "idle"
+
+
+async def test_linkedin_mail_to_owner_card(pipe, bot):
+    from src.sources.linkedin_alerts import parse_mail
+
+    pipe.send_card = bot.send_vacancy_card
+    (job,) = parse_mail(
+        b"Content-Type: text/plain\n\nJunior Java Developer\nABC\nTashkent\nhttps://www.linkedin.com/jobs/view/5123?tracking=1"
+    )
+    await pipe.process(job)
+    assert [b.url for b in buttons(bot) if b.url] == [
+        "https://www.linkedin.com/jobs/view/5123"
+    ]
+    assert "ABC" in bot.send.call_args.args[0]
+    assert "Hello" in bot.send.call_args.args[0]
