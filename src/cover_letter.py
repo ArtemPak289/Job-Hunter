@@ -35,6 +35,9 @@ def detect_language(title: str, raw_text: str) -> Literal["ru", "en"]:
 class LLMProvider(ABC):
     name: str
 
+    async def close(self) -> None:
+        """Providers using per-request clients have no retained sockets."""
+
     @abstractmethod
     async def generate(
         self,
@@ -57,6 +60,10 @@ class GeminiProvider(LLMProvider):
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._timeout = timeout
+
+    async def close(self) -> None:
+        await self._client.aio.aclose()
+        self._client.close()
 
     async def generate(
         self,

@@ -18,6 +18,7 @@ for run in 1 2; do
     python -m src.main &
     pid=$!
     trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+    ready=false
     for attempt in {1..45}; do
         kill -0 "$pid"
         if python -m src.health 2>/dev/null && python - <<'PY'
@@ -26,18 +27,17 @@ db=sqlite3.connect(os.environ["DB_PATH"])
 assert db.execute("SELECT status FROM applications").fetchall()==[("PENDING_APPROVAL",)]
 assert db.execute("SELECT count(*) FROM letters").fetchone()==(1,)
 PY
-        then break; fi
+        then ready=true; break; fi
         sleep 1
     done
     python -m src.health
-    test "$attempt" -lt 45
+    test "$ready" = true
     kill -TERM "$pid"
     wait "$pid"
     trap - EXIT
-    python - <<'PY'
-import os,sqlite3
-with sqlite3.connect(os.environ["DB_PATH"]) as db:
-    db.execute("DELETE FROM state WHERE name='heartbeat'")
-PY
+    if python -m src.health; then
+        echo "A stopped worker still reports healthy" >&2
+        exit 1
+    fi
 done
 echo "Local import and restart passed in $dir"

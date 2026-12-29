@@ -49,3 +49,4 @@ debug/
 *.docx
 *.session
 *.sqlite3*
+*.db.lock

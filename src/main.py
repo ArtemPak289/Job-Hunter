@@ -1,12 +1,18 @@
 import asyncio
+import fcntl
 import json
 import logging
 import os
 import random
 import signal
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Protocol
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -21,6 +27,20 @@ from src.sources.hh_poller import HHPoller
 from src.sources.linkedin_alerts import Alerts
 from src.sources.tg_folder import TGFolderListener
 
+correlation = ContextVar("correlation", default="startup")
+
+
+@contextmanager
+def worker_lock(path: Path) -> Iterator[None]:
+    """Only the single owner may reclaim interrupted SQLite work."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(path.name + ".lock").open("a") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("Worker already active for this database") from exc
+        yield
+
 
 class Source(Protocol):
     async def poll_once(self) -> object: ...
@@ -32,6 +52,7 @@ class SafeLog(logging.Formatter):
         return json.dumps(
             dict(
                 time=r.created,
+                correlation=correlation.get(),
                 level=r.levelname,
                 component=r.name,
                 event=r.msg
@@ -50,7 +71,7 @@ def classify(e):
         or "Unauthorized" in type(e).__name__
     ):
         return "AUTH_REQUIRED"
-    if code == 429 or "FloodWait" in type(e).__name__:
+    if code == 429 or "FloodWait" in type(e).__name__ or hasattr(e, "retry_after"):
         return "RATE_LIMITED"
     if isinstance(e, (TimeoutError, httpx.TransportError)):
         return "UNAVAILABLE"
@@ -61,6 +82,7 @@ async def supervise(db, name, operation, interval):
     key = "source." + name
     failures = 0
     while True:
+        correlation.set(f"{name}-{uuid4().hex[:12]}")
         delay = interval
         try:
             await operation()
@@ -78,7 +100,9 @@ async def supervise(db, name, operation, interval):
                 or isinstance(e, httpx.HTTPStatusError)
                 and e.response.status_code < 500
             ):
-                delay = max(interval, 60, getattr(e, "seconds", 0))
+                delay = max(
+                    interval, 60, getattr(e, "seconds", 0), getattr(e, "retry_after", 0)
+                )
                 if isinstance(e, httpx.HTTPStatusError):
                     wait = e.response.headers.get("Retry-After", "")
                     if wait.isdecimal():
@@ -101,7 +125,13 @@ async def run():
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    async with Database(c.resolved_db_path) as db:
+    with worker_lock(c.resolved_db_path.resolve()):
+        async with Database(c.resolved_db_path) as db:
+            await serve(c, db, stop)
+
+
+async def serve(c, db, stop):
+    try:
         filters = VacancyFilter.from_yaml(c.resolved_filters_path)
         p = VacancyPipeline(
             db=db,
@@ -137,22 +167,29 @@ async def run():
         async def maintenance():
             if c.app_mode != "discover" and await db.value("paused") != "1":
                 await p.drain()
-                now = datetime.now(ZoneInfo(c.app_timezone))
-                day = now.date().isoformat()
-                if bot and now.hour >= 9 and await db.value("digest") != day:
-                    await bot.send(await bot.stats(time.time() - 86400))
-                    await db.put("digest", day)
+
+        async def daily():
+            if bot:
+                await bot.digest(datetime.now(ZoneInfo(c.app_timezone)))
 
         async def polling():
             assert bot is not None
+            await bot.bot.get_me()
+            await db.put(
+                "source.bot",
+                "HEALTHY authenticated "
+                + datetime.now(UTC).isoformat(timespec="seconds"),
+            )
             await bot.dp.start_polling(
                 bot.bot,
                 handle_signals=False,
                 close_bot_session=False,
-                tasks_concurrency_limit=4,
+                handle_as_tasks=False,
             )
 
         try:
+            await db.put("source.bot", "UNAVAILABLE" if bot else "DISABLED")
+            await db.put("source.digest", "UNAVAILABLE" if bot else "DISABLED")
             for name, (source, interval) in sources.items():
                 await db.put("source." + name, "UNAVAILABLE" if source else "DISABLED")
                 if source:
@@ -163,6 +200,7 @@ async def run():
                     )
             if bot:
                 p.send_card = bot.send_vacancy_card
+                tasks.append(asyncio.create_task(supervise(db, "digest", daily, 30)))
                 tasks.append(asyncio.create_task(supervise(db, "bot", polling, 30)))
             tasks.append(asyncio.create_task(supervise(db, "worker", maintenance, 5)))
             tasks.append(asyncio.create_task(heartbeat()))
@@ -179,6 +217,10 @@ async def run():
                 await hh.close()
             if bot:
                 await bot.bot.session.close()
+            if p.gen.provider:
+                await p.gen.provider.close()
+    finally:
+        await db.conn.execute("DELETE FROM state WHERE name='heartbeat'")
 
 
 if __name__ == "__main__":

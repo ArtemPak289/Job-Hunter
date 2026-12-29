@@ -2,6 +2,7 @@ import asyncio
 import csv
 import io
 import json
+from datetime import datetime
 
 import httpx
 from aiogram import Bot, Dispatcher
@@ -16,10 +17,11 @@ from aiogram.types import InlineKeyboardButton as Button
 from src.cover_letter import detect_language
 from src.matching import canonical, digest
 from src.models import RawVacancy
+from src.reporting import activity, timeline
 
 HELP = """/status /settings /sources /sync_folder /pause /resume
 /search keyword • /today /vacancies /saved /applications
-/stats /export /card ID
+/stats /export /card ID /history ID
 /edit ID revision new text
 /track ID submitted|viewed|interview|rejected|offer|withdrawn|cancelled
 Apply approves the displayed revision for manual review. Record submitted only after confirmation on the site."""
@@ -29,15 +31,36 @@ def authorized(owner, user, chat):
     return bool(owner and owner == user == chat and owner > 0)
 
 
-def build_vacancy_keyboard(vacancy, can_auto_apply=False, revision=0, link=None):
+def chunks(text: str):
+    """Conservatively count Telegram UTF-16 units, keeping all text."""
+    start = units = 0
+    for index, char in enumerate(text):
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > 4000:
+            yield text[start:index]
+            start = index
+            units = 0
+        units += size
+    if start < len(text):
+        yield text[start:]
+
+
+def build_vacancy_keyboard(
+    vacancy, can_auto_apply=False, revision=0, link=None, *, editable=True
+):
     rows = []
     if revision:
-        for pair in [
-            ("apply", "review"),
-            ("regenerate", "edit"),
-            ("save", "skip"),
-            ("explain",),
-        ]:
+        actions = (
+            [
+                ("apply", "review"),
+                ("regenerate", "edit"),
+                ("save", "skip"),
+                ("explain",),
+            ]
+            if editable
+            else [("review", "explain")]
+        )
+        for pair in actions:
             rows.append(
                 [
                     Button(
@@ -49,7 +72,9 @@ def build_vacancy_keyboard(vacancy, can_auto_apply=False, revision=0, link=None)
             )
     for name, url in [("Open original", vacancy.url), ("Application link", link)]:
         if canonical(url):
-            rows.append([Button(text=name, url=url)])
+            rows.append(
+                [Button(text=name, url=url.partition("?")[0].partition("#")[0])]
+            )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -70,15 +95,21 @@ class JobRadarBot:
 
     async def send(self, text, **kwargs):
         async with self.lock:
-            msg = await self.bot.send_message(
-                self.c.my_chat_id, text[:4000], disable_web_page_preview=True, **kwargs
-            )
-            await asyncio.sleep(1)
+            parts = list(chunks(text))
+            msg = None
+            for index, part in enumerate(parts):
+                msg = await self.bot.send_message(
+                    self.c.my_chat_id,
+                    part,
+                    disable_web_page_preview=True,
+                    **(kwargs if index == len(parts) - 1 else {}),
+                )
+                await asyncio.sleep(1)
             return msg
 
     async def details(self, i):
         return await self.db.one(
-            """SELECT raw,evaluation,revision,a.status,provider,content FROM workflow w
+            """SELECT raw,evaluation,revision,a.status,provider,content,phase,w.error,a.stage FROM workflow w
         LEFT JOIN applications a USING(id) LEFT JOIN letters USING(id,revision) WHERE w.id=?""",
             i,
         )
@@ -91,19 +122,28 @@ class JobRadarBot:
         raw = json.loads(r["raw"])
         title = " ".join(v.title.split())[:110]
         company = " ".join(v.company.split())[:80]
+        editable = (
+            r["phase"] == "done"
+            and r["status"] in {"PENDING_APPROVAL", "APPROVED"}
+            and self.c.app_mode != "discover"
+        )
+        warnings = m.get("warnings", []) + m.get("reject", [])
+        if r["error"] in {"changed_after_handoff", "identity_conflict"}:
+            warnings.append("Changed listing. Check application history.")
         summary = f"""#{v.id} {title} • {company}
 {v.source} • {str(raw["published"] or "?")[:32]} • {str(raw["location"] or "?")[:60]} • {str(raw["work_format"] or "?")[:50]}
 {str(v.salary or "")[:80]} • {raw["availability"]}
 Alignment {m.get("score", "?")} {m.get("category", "")}
 Skills {", ".join(m.get("matched", []))[:180]}
 Gaps {", ".join(m.get("missing", []))[:180]}
-{", ".join(m.get("warnings", []))[:150]}
-{r["status"] or v.status} • {r["provider"] or ""} r{r["revision"] or 0}"""
+{", ".join(warnings)[:180]}
+{r["stage"] or r["status"] or v.status} • {r["provider"] or ""} r{r["revision"] or 0}"""
         return await self.send(
             summary[:1200] + "\n" + (r["content"] or ""),
             reply_markup=build_vacancy_keyboard(
                 v,
                 revision=r["revision"],
+                editable=editable,
                 link=raw.get("application_url") or raw.get("url")
                 if raw.get("url") != v.url
                 else raw.get("application_url"),
@@ -128,6 +168,8 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         await q.answer()
         if await self.db.value("paused") == "1":
             return await self.send("Paused. Use /resume.")
+        if action in {"apply", "regenerate", "edit"} and r["phase"] != "done":
+            return await self.send("Listing changed. Check the latest card.")
         if action == "apply":
             if r["status"] not in {"PENDING_APPROVAL", "APPROVED"}:
                 return await self.send(
@@ -163,10 +205,20 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                 + " submitted only after success."
             )
         if action in {"save", "skip"}:
-            await self.db.conn.execute(
-                "UPDATE vacancies SET status=? WHERE id=? AND status IN ('saved','new','send_failed','skipped')",
-                ("saved" if action == "save" else "skipped", i),
+            result = await self.db.one(
+                """UPDATE vacancies SET status=? WHERE id=?
+                AND status IN ('saved','new','send_failed','skipped')
+                AND EXISTS(SELECT 1 FROM applications WHERE id=? AND revision=?
+                  AND status IN ('PENDING_APPROVAL','APPROVED'))
+                AND NOT EXISTS(SELECT 1 FROM state WHERE name='paused' AND value='1')
+                RETURNING id""",
+                "saved" if action == "save" else "skipped",
+                i,
+                i,
+                n,
             )
+            if not result:
+                return await self.send("Locked or stale revision")
             return await self.send("Saved" if action == "save" else "Skipped")
         if action == "review":
             return await self.send(r["content"])
@@ -180,7 +232,6 @@ Gaps {", ".join(m.get("missing", []))[:180]}
             if i in self.regenerating or r["status"] not in {
                 "PENDING_APPROVAL",
                 "APPROVED",
-                "REQUIRES_MANUAL_ACTION",
             }:
                 return
             self.regenerating.add(i)
@@ -198,33 +249,25 @@ Gaps {", ".join(m.get("missing", []))[:180]}
             finally:
                 self.regenerating.discard(i)
 
-    async def stats(self, since=0):
-        data = await self.db.rows(
-            """SELECT source,count(*) total,
-        sum(coalesce(json_extract(evaluation,'$.score'),0)>=60) relevant,
-        sum(a.id IS NOT NULL) prepared,sum(coalesce(a.submitted>=?,0)) submitted,
-        sum(coalesce(a.status='REQUIRES_MANUAL_ACTION',0)) manual,
-        sum(coalesce(a.status IN ('FAILED','UNKNOWN') OR phase='failed' OR delivery='failed',0)) failures,
-        sum(EXISTS(SELECT 1 FROM history h WHERE h.id=v.id AND h.status IN ('interview','offer','rejected'))) responses,
-        sum(EXISTS(SELECT 1 FROM history h WHERE h.id=v.id AND h.status='interview')) interviews,
-        round(avg(latency),2) seconds FROM vacancies v LEFT JOIN workflow USING(id)
-        LEFT JOIN applications a USING(id) WHERE unixepoch(created_at)>=? GROUP BY source""",
-            since,
-            since,
-        )
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
+    async def stats(self, since: float = 0) -> str:
+        return await activity(self.db, self.c, since) + "\n" + await self.health()
 
-        today = datetime.now(ZoneInfo(self.c.app_timezone)).date().isoformat()
-        usage = await self.db.one("SELECT requests FROM usage WHERE day=?", today)
-        lines = ["Daily LLM requests " + str(usage[0] if usage else 0)]
-        for row in data:
-            lines.append(" • ".join(f"{k} {row[k]}" for k in row.keys()))
-            if row["submitted"]:
-                lines.append(f"Response rate {row['responses'] / row['submitted']:.0%}")
-        if not sum(r["relevant"] for r in data):
-            lines.append("No relevant vacancies")
-        return "\n".join(lines + [await self.health()])
+    async def digest(self, now: datetime) -> None:
+        day = now.date().isoformat()
+        if (
+            self.c.app_mode == "discover"
+            or now.hour < 9
+            or await self.db.value("paused") == "1"
+        ):
+            return
+        if await self.db.value("digest") == day:
+            return
+        previous = float(await self.db.value("digest_at", str(now.timestamp() - 86400)))
+        await self.send(await self.stats(previous))
+        await self.db.conn.execute(
+            """INSERT OR REPLACE INTO state VALUES('digest_at',?),('digest',?)""",
+            (str(int(now.timestamp()) + 1), day),
+        )
 
     async def health(self):
         return "\n".join(
@@ -243,7 +286,13 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         cmd = cmd.split("@")[0]
         if cmd in {"/pause", "/resume"}:
             await self.db.put("paused", "1" if cmd == "/pause" else "0")
-        if cmd in {"/pause", "/resume", "/settings", "/status"}:
+        if cmd == "/settings":
+            return await self.send(
+                f"{self.c.app_mode} • dry_run={self.c.dry_run} • manual only\n"
+                f"Daily limit {self.c.max_applications_per_day} • max age {self.c.vacancy_max_age_hours} h\n"
+                f"{self.c.llm_provider} • request cap {self.c.request_limit} • 09:00 {self.c.app_timezone}"
+            )
+        if cmd in {"/pause", "/resume", "/status"}:
             return await self.send(
                 f"{self.c.app_mode} dry_run={self.c.dry_run} manual only • paused={await self.db.value('paused', '0')}\n"
                 + await self.stats()
@@ -266,13 +315,15 @@ Gaps {", ".join(m.get("missing", []))[:180]}
             return await msg.answer_document(
                 BufferedInputFile(buf.getvalue().encode(), filename="tracker.csv")
             )
-        if cmd in {"/card", "/track", "/edit"}:
+        if cmd in {"/card", "/history", "/track", "/edit"}:
             try:
                 key, *args = arg.split(maxsplit=2)
                 i = int(key)
                 v = await self.db.get_vacancy(i)
                 if not v:
                     return await self.send("Unknown ID")
+                if cmd == "/history":
+                    return await self.send(await timeline(self.db, i))
                 if cmd == "/card":
                     return await self.send_vacancy_card(v)
                 if cmd == "/track":
@@ -297,10 +348,9 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         if cmd in {"/search", "/today", "/vacancies", "/saved", "/applications"}:
             rows = await self.db.rows(
                 """SELECT id,title,v.status,coalesce(stage,a.status,'') progress FROM vacancies v LEFT JOIN applications a USING(id)
-            WHERE (?!='' AND (title LIKE ? OR company LIKE ?)) AND (?!='/saved' OR v.status='saved')
+            WHERE (title LIKE ? OR company LIKE ?) AND (?!='/saved' OR v.status='saved')
             AND (?!='/today' OR unixepoch(created_at)>=?) AND (?!='/applications' OR a.id IS NOT NULL)
             ORDER BY id DESC LIMIT 25""",
-                cmd,
                 "%" + arg + "%",
                 "%" + arg + "%",
                 cmd,
