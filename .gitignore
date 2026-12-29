@@ -40,3 +40,12 @@ resume*
 *storage*state*.json
 debug/
 *.har
+*.db-journal
+*.db.backup*
+*.backup
+*.bak
+*token*.json
+*.pdf
+*.docx
+*.session
+*.sqlite3*

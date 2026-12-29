@@ -120,6 +120,8 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         if not r or r["revision"] != n:
             return await q.answer("Stale revision")
         await q.answer()
+        if await self.db.value("paused") == "1":
+            return await self.send("Paused. Use /resume.")
         if action == "apply":
             if r["status"] not in {"PENDING_APPROVAL", "APPROVED"}:
                 return await self.send(
@@ -129,6 +131,8 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                 )
             await self.apps.approve(i, n)
             outcome = await self.apps.apply(i, n)
+            if outcome != "REQUIRES_MANUAL_ACTION":
+                return await self.send(outcome)
             return await self.send(
                 outcome
                 + " • No application sent. Check availability, location, screening and resume on the original site. Confirm with /track "

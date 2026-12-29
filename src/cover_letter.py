@@ -47,7 +47,7 @@ class GeminiProvider(LLMProvider):
     name = "gemini"
 
     def __init__(
-        self, api_key: str, model: str = "gemini-3.5-flash-lite", timeout: float = 25.0
+        self, api_key: str, model: str = "gemini-2.5-flash", timeout: float = 25.0
     ) -> None:
         from google import genai
 
@@ -68,6 +68,7 @@ class GeminiProvider(LLMProvider):
             system_instruction=system_prompt,
             temperature=temperature,
             max_output_tokens=320,
+            response_mime_type="application/json",
         )
         response = await asyncio.wait_for(
             self._client.aio.models.generate_content(

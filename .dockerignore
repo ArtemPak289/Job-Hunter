@@ -2,7 +2,6 @@
 !src/
 !src/**/*.py
 !src/schema.sql
-!profile.md
 !filters.yaml
 !requirements.txt
 **/__pycache__/

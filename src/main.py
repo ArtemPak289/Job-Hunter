@@ -125,8 +125,12 @@ async def run():
         }
         tasks = []
 
+        async def heartbeat():
+            while True:
+                await db.put("heartbeat", str(time.time()))
+                await asyncio.sleep(30)
+
         async def maintenance():
-            await db.put("heartbeat", str(time.time()))
             if c.app_mode != "discover" and await db.value("paused") != "1":
                 await p.drain()
                 now = datetime.now(ZoneInfo(c.app_timezone))
@@ -157,6 +161,7 @@ async def run():
                 p.send_card = bot.send_vacancy_card
                 tasks.append(asyncio.create_task(supervise(db, "bot", polling, 30)))
             tasks.append(asyncio.create_task(supervise(db, "worker", maintenance, 5)))
+            tasks.append(asyncio.create_task(heartbeat()))
             tasks.append(asyncio.create_task(stop.wait()))
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:

@@ -37,6 +37,15 @@ class Settings(BaseSettings):
     letter_max_words: int = Field(150, ge=80, le=200)
     request_timeout: int = Field(25, ge=1, le=90)
 
+    @field_validator("gemini_model", "openai_model")
+    @classmethod
+    def model_name(cls, value: str) -> str:
+        import re
+
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,150}", value):
+            raise ValueError("Invalid model identifier")
+        return value
+
     @model_validator(mode="after")
     def validate_policy(self):
         try:
@@ -55,8 +64,19 @@ class Settings(BaseSettings):
             raise ValueError("Set HH_USER_AGENT")
         if not self.openai_base_url.startswith("https://"):
             raise ValueError("HTTPS required")
-        if not self.gemini_model.strip() or not self.openai_model.strip():
-            raise ValueError("Empty model")
+        if self.my_chat_id is not None and self.my_chat_id <= 0:
+            raise ValueError("Invalid owner ID")
+        if self.tg_api_id is not None and (
+            self.tg_api_id <= 0 or not self.tg_api_hash.strip()
+        ):
+            raise ValueError("Invalid reader configuration")
+        if self.bot_token:
+            from aiogram.utils.token import TokenValidationError, validate_token
+
+            try:
+                validate_token(self.bot_token)
+            except TokenValidationError:
+                raise ValueError("Invalid bot token format") from None
         return self
 
     # Telegram userbot (Telethon — strictly read-only)

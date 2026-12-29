@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 
 from telethon import TelegramClient
@@ -12,6 +13,7 @@ from src.sources.tg_folder import resolve_folder_peers
 
 
 async def main() -> None:
+    os.umask(0o077)
     settings = load_settings()
     if not settings.tg_enabled:
         print(

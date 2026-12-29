@@ -233,6 +233,7 @@ class TGFolderListener:
             session_path,
             self.settings.tg_api_id,
             self.settings.tg_api_hash,
+            sequential_updates=True,
         )
         self._client = client
 
@@ -308,6 +309,10 @@ class TGFolderListener:
             await self.start()
         if self._client is None or not self.authorized:
             raise PermissionError()
+        if not self.monitored_chats:
+            await self.sync_folder()
+            if not self.monitored_chats:
+                raise LookupError("Empty folder")
         if self.settings.tg_backfill:
             for chat in self.monitored_chats:
                 checkpoint = int(await self.db.value(f"tg:{chat.chat_id}", "0"))

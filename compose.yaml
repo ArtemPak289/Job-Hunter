@@ -9,6 +9,7 @@ services:
     environment:
       DB_PATH: /app/data/job_radar.db
       TG_SESSION_NAME: /app/data/tg_userbot
+      PROFILE_PATH: /app/data/profile.md
     volumes:
       - jobs:/app/data
     security_opt:
