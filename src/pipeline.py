@@ -110,6 +110,7 @@ class VacancyPipeline:
             i = row["id"]
             old = json.loads(row["raw"])
             old.setdefault("post_links", [])
+            old.setdefault("contacts", [])
             # A Telegram repost cannot replace authoritative HH data. Allow the
             # reverse to enrich an earlier Telegram-only discovery.
             same = old["source"] == raw.source and old["external_id"] == raw.external_id

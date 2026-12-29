@@ -31,6 +31,7 @@ from telethon.tl.types import (
 )
 
 from src.config import Settings
+from src.contacts import recipient_link
 from src.listings import post_reason, role_line
 from src.matching import canonical
 from src.models import RawVacancy, VacancySource
@@ -180,6 +181,29 @@ def build_tg_message_url(chat: MonitoredChat, message_id: int) -> str | None:
         internal_id = chat_id_str[4:]
         return f"https://t.me/c/{internal_id}/{message_id}"
     return None
+
+
+def _linked_contacts(message, raw_text: str) -> list[str]:
+    # Telegram entity offsets refer to the untrimmed UTF-16 message.
+    text = (getattr(message, "raw_text", None) or raw_text).encode("utf-16-le")
+    result = []
+    for entity in getattr(message, "entities", None) or []:
+        url = getattr(entity, "url", None)
+        offset = getattr(entity, "offset", None)
+        length = getattr(entity, "length", None)
+        if (
+            not isinstance(url, str)
+            or not isinstance(offset, int)
+            or not isinstance(length, int)
+        ):
+            continue
+        end = 2 * (offset + length)
+        if offset < 0 or length <= 0 or end > len(text):
+            continue
+        line = text[:end].decode("utf-16-le", errors="replace").rsplit("\n", 1)[-1]
+        if contact := recipient_link(line, url):
+            result.append(contact)
+    return result[:3]
 
 
 def extract_tg_title(raw_text: str, max_len: int = 120) -> str:
@@ -414,6 +438,7 @@ class TGFolderListener:
             company=field("company|компания|работодатель|kompaniya|tashkilot|ташкилот")
             or "",
             location=field("location|город|локация|manzil|hudud|shahar|манзил|ҳудуд"),
+            contacts=_linked_contacts(message, raw_text),
             post_links=list(jobs.values()) if len(jobs) > 1 else [],
             application_url=next(iter(jobs.values())) if len(jobs) == 1 else None,
             salary_min=lower,
