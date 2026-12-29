@@ -19,6 +19,9 @@ from src.matching import digest, verified_skills
 
 logger = logging.getLogger(__name__)
 
+COPY_LIMIT = 256  # Telegram CopyTextButton
+PROMPT_VERSION = "v5"
+
 _CYRILLIC_RE = re.compile(r"[А-Яа-яЁё]")
 _LATIN_RE = re.compile("[A-Za-z]")
 
@@ -241,7 +244,7 @@ class CoverLetterGenerator:
                     self.provider_label,
                     c.translate_uz_with_llm,
                     c.letter_max_words,
-                    "v4",
+                    PROMPT_VERSION,
                     match["matched"],
                 ]
             )
@@ -336,21 +339,23 @@ class CoverLetterGenerator:
         )
         stack = ", ".join([x for x in ordered if x in known][:3])
         if lang == "ru":
-            intro = (
-                f"Здравствуйте! Меня заинтересовала вакансия «{role}»"
-                + (f" в компании {company}" if company else "")
-                + "."
+            intro = f"Здравствуйте! Откликаюсь на вакансию «{role}»"
+            employer = f" в компании {company}" if company else ""
+            skills = f"Мой стек — {stack}." if stack else ""
+            closing = (
+                "Какие задачи предстоит решать в первую очередь?"
+                if refresh
+                else "Буду рад обсудить задачи команды."
             )
-            focus = f"Мой стек — {stack}." if stack else ""
-            body = "Буду рад обсудить задачи команды и рассказать о своём опыте."
         else:
-            intro = (
-                f"Hello, I’m applying for the {role} position"
-                + (f" at {company}" if company else "")
-                + "."
+            intro = f"Hello, I’m applying for the {role} position"
+            employer = f" at {company}" if company else ""
+            skills = f"My technical background includes {stack}." if stack else ""
+            closing = (
+                "What would my first tasks be?"
+                if refresh
+                else "I’d be happy to discuss the role."
             )
-            focus = f"My technical background includes {stack}." if stack else ""
-            body = "I’d be happy to discuss your team’s priorities and share more about my work."
         # Only paired excerpts whose source sentence is still present in the profile.
         facts = []
         for skill, ru, en in re.findall(
@@ -362,26 +367,27 @@ class CoverLetterGenerator:
                 and "- " + ru in profile_text.splitlines()
             ):
                 facts.append((ordered.index(skill), ru if lang == "ru" else en))
-        if facts:
-            facts.sort()
-            focus += " " + facts[1 if refresh and len(facts) > 1 else 0][1]
-        if refresh:
-            body = (
-                "Подскажите, какие задачи будут первыми на этой позиции? Готов обсудить их на встрече."
-                if lang == "ru"
-                else "What would you like the new team member to tackle first? I’d be glad to discuss it in an interview."
+        facts.sort()
+        fact = facts[1 if refresh and len(facts) > 1 else 0][1] if facts else ""
+        # Prefer the concrete evidence over a list of keywords. Keep whole
+        # sentences and always store exactly what the clipboard button copies.
+        content = f"{intro}. {closing}"
+        for detail in (f"{skills} {fact}".strip(), fact or skills, skills, ""):
+            candidate = " ".join(
+                x for x in (f"{intro}{employer}.", detail, closing) if x
             )
-        content = " ".join((intro, focus, body)).replace("  ", " ")
-        if len(content.split()) > c.letter_max_words:
-            content = (
-                " ".join(content.split()[: c.letter_max_words]).rsplit(".", 1)[0] + "."
-            )
+            if (
+                len(candidate.encode("utf-16-le")) <= COPY_LIMIT * 2
+                and len(candidate.split()) <= c.letter_max_words
+            ):
+                content = candidate
+                break
         result = [
             content,
             lang,
             provider,
             model if provider != "template" else "",
-            "v4",
+            PROMPT_VERSION,
             profile,
         ]
         if not refresh and (
