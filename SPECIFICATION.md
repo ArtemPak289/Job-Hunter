@@ -980,38 +980,197 @@ Version 1.0 is complete when:
 
 A real application smoke test may be performed only after explicit user authorization, using a selected vacancy and the user's actual resume.
 
-## 23. Execution Instructions
+## 23. Autonomous Execution Instructions
 
-Start by completing Phase 0.
+You are the autonomous lead engineer responsible for delivering the complete Job Hunter v1.0 application.
 
-Do not immediately implement every phase.
+Your objective is to implement this entire specification, not merely review it, suggest improvements, or produce an implementation plan.
 
-First:
+### Autonomous Working Mode
 
-1. Inspect the repository.
-2. Run baseline tests.
-3. Produce the technical audit.
-4. Identify the highest-priority defects.
-5. Verify platform integration constraints.
-6. Create the implementation roadmap.
-7. Explain which existing modules should be preserved, refactored, or replaced.
+- Inspect the existing repository and understand its architecture.
+- Perform a complete technical audit.
+- Run the existing test suite and establish a baseline.
+- Create a prioritized implementation plan.
+- Immediately begin implementing the plan.
+- Complete all phases of this specification sequentially.
+- Make reasonable engineering decisions independently.
+- Do not wait for approval between implementation phases.
+- Do not stop after creating documentation or a roadmap.
+- Do not leave critical functionality as TODOs, placeholders, pseudocode, or incomplete implementations.
+- Preserve existing working functionality and user data.
+- Prefer practical, maintainable solutions over unnecessary architectural complexity.
 
-Then implement the roadmap incrementally, beginning with P0 issues.
+### Continuous Implementation Loop
 
-For each implementation phase, report:
+For every implementation task:
 
-- Changes made.
-- Files modified.
-- Architectural decisions.
-- Tests added.
+1. Inspect the relevant existing code.
+2. Identify requirements and dependencies.
+3. Implement the solution.
+4. Add or update automated tests.
+5. Run tests, linting, and static analysis.
+6. Investigate and fix failures.
+7. Verify integration with existing components.
+8. Update relevant documentation.
+9. Create a focused Git commit.
+10. Continue to the next task automatically.
+
+Repeat this process until all feasible requirements and acceptance criteria are satisfied.
+
+### Independent Decision-Making
+
+You are authorized to:
+
+- Refactor existing modules.
+- Create new modules and packages.
+- Modify database schemas through safe migrations.
+- Add appropriate dependencies.
+- Improve configuration management.
+- Replace unreliable internal implementations.
+- Improve Telegram bot functionality.
+- Implement supported external integrations.
+- Create automated tests.
+- Configure Docker and CI.
+- Update project documentation.
+- Fix discovered bugs beyond those explicitly listed in the specification.
+- Make reasonable architectural decisions consistent with the product goals.
+
+Do not ask the user to decide routine implementation details.
+
+When multiple solutions are available, choose the simplest reliable solution and document your reasoning.
+
+### External Integrations and Research
+
+Consult current official documentation when implementing external integrations.
+
+Verify API capabilities, authentication requirements, platform policies, rate limits, and supported submission mechanisms.
+
+Never assume that an undocumented or restricted endpoint is available.
+
+If an integration cannot be implemented through permitted mechanisms, implement the best compliant alternative and document the limitation.
+
+Do not bypass platform restrictions or anti-bot protections.
+
+### Handling Blockers
+
+If a task requires unavailable credentials, manual authentication, external approval, or account-specific information:
+
+1. Implement everything that can be completed without those requirements.
+2. Provide safe configuration placeholders.
+3. Implement mocked integration tests.
+4. Document exact activation instructions.
+5. Record the blocker in `docs/BLOCKERS.md`.
+6. Continue implementing unrelated functionality.
+
+Do not terminate the entire project because one integration is blocked.
+
+Never fabricate credentials, successful API responses, test results, or application submissions.
+
+### Safety Requirements
+
+During development:
+
+- Keep real application submission disabled.
+- Use dry-run mode by default.
+- Never submit real job applications as part of testing.
+- Never send unsolicited recruiter messages.
+- Never expose or commit secrets.
+- Never delete existing user data.
+- Never bypass authentication or CAPTCHA.
+- Never force-push or merge into main without authorization.
+
+Implement optional automatic application submission only for integrations that explicitly permit it, with user authorization, configurable limits, duplicate prevention, verified candidate information, and an emergency stop mechanism.
+
+### Persistent Progress Tracking
+
+Maintain the following files throughout implementation:
+
+- `SPECIFICATION.md` — complete product requirements.
+- `AGENTS.md` — repository-specific engineering instructions.
+- `docs/AUDIT.md` — initial technical audit.
+- `docs/ROADMAP.md` — implementation roadmap.
+- `docs/PROGRESS.md` — completed, pending, and in-progress tasks.
+- `docs/DECISIONS.md` — architectural decisions and trade-offs.
+- `docs/BLOCKERS.md` — unresolved external dependencies.
+- `CHANGELOG.md` — implemented changes.
+
+Update progress after every completed milestone.
+
+If the execution session is interrupted, these files must allow another Codex session to resume implementation without repeating completed work.
+
+### Final Verification
+
+Before declaring the project complete:
+
+- Run the complete automated test suite.
+- Run linting and static analysis.
+- Verify database migrations.
+- Verify restart recovery.
+- Verify application state transitions.
+- Verify duplicate application prevention.
+- Verify authorization checks.
+- Verify dry-run behavior.
+- Verify Docker image creation.
+- Verify Docker Compose configuration.
+- Verify documented installation instructions.
+- Verify CI configuration.
+- Review the entire codebase for security and reliability issues.
+- Fix all discovered critical defects.
+- Compare the implementation against every requirement in this specification.
+
+Perform a final independent code review of your own changes.
+
+### Final Deliverables
+
+Deliver:
+
+1. A complete, maintainable implementation.
+2. A reproducible local development environment.
+3. A production-ready Docker deployment configuration.
+4. Automated tests covering critical functionality.
+5. CI configuration.
+6. Complete technical and operational documentation.
+7. A secure configuration template.
+8. A working Telegram management interface.
+9. Supported vacancy discovery integrations.
+10. Explainable vacancy matching.
+11. Personalized Russian and English cover letter generation.
+12. Safe application management and submission workflows.
+13. Application history and statistics.
+14. A final release readiness report.
+
+Create `docs/RELEASE_READINESS.md` containing:
+
+- Implemented requirements.
+- Remaining limitations.
 - Test results.
-- Remaining risks.
-- Blockers.
-- Required manual actions.
-- Next recommended phase.
+- Security review results.
+- Deployment instructions.
+- Required credentials.
+- Required manual authentication steps.
+- Known external integration restrictions.
+- Exact steps the user must complete to activate the application.
 
-When external credentials or authorization are required, stop that integration step and provide exact setup instructions. Continue with independent tasks where possible.
+### Completion Criteria
 
-Never fabricate successful test results or external integration outcomes.
+Do not consider the task finished merely because the code compiles or tests pass.
 
-The final objective is not to produce the largest possible codebase. It is to deliver a small, reliable, maintainable application that genuinely helps the user find relevant jobs and manage high-quality applications.
+The goal is a genuinely usable personal job search assistant that can operate continuously, discover relevant vacancies, generate accurate personalized cover letters, and manage applications reliably through supported mechanisms.
+
+Continue working autonomously until all feasible requirements are implemented and verified.
+
+Only stop when:
+
+- The implementation is complete; or
+- All remaining tasks are genuinely blocked by external dependencies that require user intervention.
+
+If interrupted by execution limits, save the current progress and provide precise continuation instructions.
+
+Do not return only a plan.
+
+Do not return only recommendations.
+
+Do not ask for confirmation before beginning implementation.
+
+Start working on the repository immediately.
