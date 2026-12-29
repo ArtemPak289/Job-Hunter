@@ -1,0 +1,35 @@
+#cloud-config
+package_update: true
+swap:
+  filename: /swapfile
+  size: 1073741824
+packages:
+  - docker.io
+  - docker-compose-v2
+  - docker-buildx
+  - git
+  - ca-certificates
+  - curl
+  - sqlite3
+runcmd:
+  - [systemctl, enable, --now, docker]
+  - [install, -d, -m, '0700', /etc/job-hunter, /opt/job-hunter, /var/backups/job-hunter]
+  - [install, -d, -m, '0700', -o, '10001', -g, '10001', /srv/job-hunter/data]
+  - [docker, compose, version]
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, job-hunter-imds.service]
+write_files:
+  - path: /etc/systemd/system/job-hunter-imds.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Restrict metadata access to the VM host
+      After=docker.service
+      Requires=docker.service
+      PartOf=docker.service
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/bin/sh -ec 'iptables -C DOCKER-USER -d 169.254.169.254/32 -j REJECT 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254/32 -j REJECT'
+      [Install]
+      WantedBy=docker.service

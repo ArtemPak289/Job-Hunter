@@ -1,0 +1,6 @@
+[Unit]
+Description=Job Hunter failure notification
+[Service]
+Type=oneshot
+ExecStart=/opt/job-hunter/host.sh notify %i
+TimeoutStartSec=25min
