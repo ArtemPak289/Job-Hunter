@@ -1,5 +1,5 @@
 # Architecture
-One asyncio process owns one SQLite database. Main supervises independent polling loops and a durable worker. The bot and pipeline share Applications. Source adapters normalize RawVacancy and await the same pipeline callback. Additional public feeds should implement Source.poll_once, use verified URLs and register an interval and shutdown handler in main.
+One asyncio process owns one SQLite database. Main supervises independent polling loops and a durable worker. The bot and pipeline share Applications. Source adapters normalize RawVacancy and await enqueue before acknowledging work. The worker drains bounded batches of 25 with three preparation slots and serialized card delivery. A file lock prevents competing service instances from taking ownership during recovery. Additional public feeds should implement Source.poll_once, use verified URLs and register an interval and shutdown handler in main.
 
 ```mermaid
 flowchart LR
@@ -40,6 +40,7 @@ stateDiagram-v2
   APPROVED --> SUBMITTING: injected test connector
   SUBMITTING --> UNKNOWN: interrupted or unconfirmed
   UNKNOWN --> SUBMITTED: owner reconciles
+  UNKNOWN --> FAILED: owner verifies nothing was sent
   SUBMITTING --> SUBMITTED: verified receipt
   PENDING_APPROVAL --> CANCELLED
   APPROVED --> CANCELLED
