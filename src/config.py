@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     vacancy_max_age_hours: int = Field(72, ge=1)
     app_timezone: str = "Asia/Tashkent"
     candidate_countries: list[str] = ["Uzbekistan", "Узбекистан", "Узбекистана"]
+    allow_relocation: bool = False
+    translate_uz_with_llm: bool = False
     candidate_cities: list[str] = ["Tashkent", "Ташкент"]
     llm_daily_budget_usd: Decimal = Field(
         default=Decimal(0), ge=0, decimal_places=8, max_digits=16

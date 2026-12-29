@@ -233,3 +233,21 @@ class Applications:
                 i,
             )
         )
+
+    async def record_manual(self, i: int, revision: int) -> bool:
+        """Record the owner's explicit confirmation. No submission, approval or reservation."""
+        if self.c.app_mode == "discover":
+            return False
+        return bool(
+            await self.db.one(
+                """UPDATE applications SET status='SUBMITTED',submitted=unixepoch(),
+               confirmation='owner',method='manual'
+            WHERE id=? AND revision=? AND status IN ('PENDING_APPROVAL','APPROVED','REQUIRES_MANUAL_ACTION')
+            AND EXISTS(SELECT 1 FROM workflow JOIN vacancies USING(id)
+                WHERE id=? AND phase='done' AND status NOT IN ('skipped','applied'))
+            RETURNING id""",
+                i,
+                revision,
+                i,
+            )
+        )

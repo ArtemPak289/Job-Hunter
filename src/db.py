@@ -76,6 +76,7 @@ class Database:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         conn = await aiosqlite.connect(self.path, isolation_level=None)
         conn.row_factory = aiosqlite.Row
+        await conn.create_function("casefold", 1, str.casefold, deterministic=True)
         if self.path != ":memory:":
             await conn.execute("PRAGMA journal_mode=WAL;")
             await conn.execute("PRAGMA busy_timeout=5000;")

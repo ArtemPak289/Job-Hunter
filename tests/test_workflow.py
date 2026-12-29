@@ -218,14 +218,14 @@ async def test_owner(p):
         data="apply:1:1",
     )
     await bot.action(callback)
-    callback.answer.assert_awaited_once_with("Denied")
+    callback.answer.assert_awaited_once_with("Нет доступа")
     assert (await p.db.one("SELECT status FROM applications"))[0] == "PENDING_APPROVAL"
     bot.send = AsyncMock()
     callback.from_user.id = 10
     await bot.action(callback)
     await bot.action(callback)
     await bot.send_vacancy_card(await p.db.get_vacancy(1))
-    assert "manual 1" in await bot.stats()
+    assert "проверить вручную 1" in await bot.stats()
     await bot.bot.session.close()
 
 

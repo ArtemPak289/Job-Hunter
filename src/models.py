@@ -44,6 +44,7 @@ class RawVacancy:
     salary_max: int | None = None
     currency: str | None = None
     application_url: str | None = None
+    post_links: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
