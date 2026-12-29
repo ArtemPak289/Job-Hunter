@@ -48,6 +48,8 @@ def fingerprint(v: RawVacancy) -> str | None:
 
 
 def skills(text: str) -> list[str]:
+    text = re.sub(r"<!-- letter.*?-->", "", text)
+    text = re.sub(r"\bgolang\b", "Go", text, flags=re.I)
     return [
         s
         for s in (

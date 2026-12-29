@@ -329,3 +329,65 @@ async def test_tg_read_only_backfill(p):
         and v.salary == "200 USD"
         and v.url == "https://t.me/jobs/22"
     )
+
+
+async def test_profile_evidence_and_regeneration(p):
+    v = job()
+    await p.process(v)
+    initial = (await p.db.get_vacancy(1)).cover_letter
+    assert "Java 17 to Java 21" in initial and "MongoDB" not in initial
+    match = evaluate(v, p.gen.load_profile(), p.filters, p.c)
+    revised = await p.gen.compose(v, match, p.db, p.c, True)
+    assert revised[0] != initial
+    assert await p.apps.approve(1, 1)
+    assert await p.apps.revise(1, 1, revised)
+    assert not await p.apps.approve(1, 1)
+    v = job("2")
+    v.title = "Стажёр Golang разработчик"
+    v.raw_text = "Разработка серверной части приложения на Go"
+    await p.process(v)
+    letter = (await p.db.get_vacancy(2)).cover_letter
+    assert "Разрабатывал MVP" in letter and "Java" not in letter
+
+
+async def test_provider_cap_and_cache(p):
+    p.c.llm_daily_requests = 1
+    p.gen.provider = SimpleNamespace(
+        name="mock", generate=AsyncMock(return_value='["Invented"]')
+    )
+    await p.process(job())
+    await p.process(job("2"))
+    v = job("3")
+    v.company = "Different"
+    await p.process(v)
+    p.gen.provider.generate.assert_awaited_once()
+    assert all(
+        "Invented" not in row.cover_letter for row in await p.db.list_vacancies()
+    )
+
+
+async def test_pause_and_tracker_commands(p):
+    p.c.bot_token = "123456:unit"
+    p.c.my_chat_id = 10
+    bot = JobRadarBot(p, None)
+    bot.send = AsyncMock()
+    msg = SimpleNamespace(
+        from_user=SimpleNamespace(id=10),
+        chat=SimpleNamespace(id=10),
+        text="/pause",
+        answer_document=AsyncMock(),
+    )
+    await bot.command(msg)
+    await p.process(job())
+    assert not await p.db.one("SELECT * FROM applications")
+    msg.text = "/resume"
+    await bot.command(msg)
+    await p.drain()
+    for cmd in ["/search Java", "/today", "/applications", "/vacancies"]:
+        msg.text = cmd
+        await bot.command(msg)
+        assert "/card 1" in bot.send.call_args.args[0]
+    msg.text = "/export"
+    await bot.command(msg)
+    assert b"PENDING_APPROVAL" in msg.answer_document.call_args.args[0].data
+    await bot.bot.session.close()

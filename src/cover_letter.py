@@ -174,8 +174,6 @@ class CoverLetterGenerator:
     ) -> None:
         self.profile_path = Path(profile_path)
         self.provider = provider
-        self._profile_cache: str | None = None
-        self._template_variant_counter = 0
 
     @property
     def provider_label(self) -> str:
@@ -192,7 +190,8 @@ class CoverLetterGenerator:
         from src.matching import digest, skills
 
         lang = detect_language(v.title, v.raw_text)
-        profile = digest(self.load_profile())
+        profile_text = self.load_profile()
+        profile = digest(profile_text)
         model = getattr(self.provider, "_model", "")
         key = digest(
             json.dumps(
@@ -204,7 +203,7 @@ class CoverLetterGenerator:
                     model,
                     self.provider_label,
                     c.letter_max_words,
-                    "v1",
+                    "v2",
                 ]
             )
         )
@@ -213,7 +212,7 @@ class CoverLetterGenerator:
         ):
             return json.loads(cached[0])
         # Providers can only select evidence. Never render arbitrary model output.
-        evidence = [x for x in match["matched"] if x in skills(self.load_profile())]
+        evidence = [x for x in match["matched"] if x in skills(profile_text)]
         provider = "template"
         if self.provider and evidence and c.llm_daily_requests:
             for attempt in range(2):
@@ -283,6 +282,21 @@ class CoverLetterGenerator:
                 f"My relevant technical background includes {stack}." if stack else ""
             )
             body = "I would like to learn which services the team owns and what you would like the new developer to deliver in the first few months. I am particularly interested in how your team reviews changes and tests interactions between services. I would welcome the chance to walk through a development problem together and discuss how I would approach it. Thank you for reviewing my application. I am available to discuss my resume and your expectations for the role."
+        # Only paired excerpts whose source sentence is still present in the profile.
+        facts = []
+        for skill, ru, en in re.findall(
+            r"<!-- letter\|([^|\n]+)\|([^|\n]+)\|([^|\n]+) -->", profile_text
+        ):
+            if skill in evidence and "- " + ru in profile_text.splitlines():
+                facts.append(ru if lang == "ru" else en)
+        if facts:
+            focus += " " + facts[-1 if refresh else 0]
+        if refresh:
+            body = (
+                "Какую задачу вы бы предложили новому коллеге в первые недели работы? "
+                if lang == "ru"
+                else "What technical problem would you like the next person on your team to tackle first? "
+            ) + body.split(". ", 1)[-1]
         content = " ".join((intro, focus, body)).replace("  ", " ")
         if len(content.split()) > c.letter_max_words:
             content = (
@@ -293,7 +307,7 @@ class CoverLetterGenerator:
             lang,
             provider,
             model if provider != "template" else "",
-            "v1",
+            "v2",
             profile,
         ]
         await db.conn.execute(
