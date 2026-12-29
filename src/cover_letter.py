@@ -56,8 +56,16 @@ class GeminiProvider(LLMProvider):
         self, api_key: str, model: str = "gemini-2.5-flash", timeout: float = 25.0
     ) -> None:
         from google import genai
+        from google.genai import types
 
-        self._client = genai.Client(api_key=api_key)
+        # Only the outer loop can reserve a billable request.
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                retry_options=types.HttpRetryOptions(attempts=1),
+                timeout=int(timeout * 1000),
+            ),
+        )
         self._model = model
         self._timeout = timeout
 
