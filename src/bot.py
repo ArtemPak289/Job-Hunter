@@ -3,6 +3,7 @@ import csv
 import io
 import json
 
+import httpx
 from aiogram import Bot, Dispatcher
 from aiogram.types import (
     BufferedInputFile,
@@ -53,7 +54,8 @@ def build_vacancy_keyboard(vacancy, can_auto_apply=False, revision=0, link=None)
 
 
 class JobRadarBot:
-    def __init__(self, pipeline, tg):
+    def __init__(self, pipeline, tg, *, refresh=None):
+        self.refresh = refresh
         self.p = pipeline
         self.db = pipeline.db
         self.apps = pipeline.apps
@@ -100,7 +102,11 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         return await self.send(
             summary[:1200] + "\n" + (r["content"] or ""),
             reply_markup=build_vacancy_keyboard(
-                v, revision=r["revision"], link=raw["application_url"]
+                v,
+                revision=r["revision"],
+                link=raw.get("application_url") or raw.get("url")
+                if raw.get("url") != v.url
+                else raw.get("application_url"),
             ),
         )
 
@@ -129,6 +135,23 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                     + r["status"]
                     + ". Check history before taking action."
                 )
+            if self.refresh:
+                try:
+                    if not await self.refresh(i):
+                        return await self.send(
+                            "Vacancy changed or no longer available. Review the latest card."
+                        )
+                except (
+                    httpx.HTTPError,
+                    TimeoutError,
+                    PermissionError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                ):
+                    return await self.send(
+                        "Could not verify HH availability. No approval recorded. Check the original site."
+                    )
             await self.apps.approve(i, n)
             outcome = await self.apps.apply(i, n)
             if outcome != "REQUIRES_MANUAL_ACTION":

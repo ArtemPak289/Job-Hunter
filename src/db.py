@@ -337,3 +337,16 @@ class Database:
     async def value(self, key: str, default: str = "") -> str:
         row = await self.one("SELECT value FROM state WHERE name=?", key)
         return row[0] if row else default
+
+    async def close_listing(self, external_id: str, state: str) -> None:
+        """Archive a known HH identity, including reposts first seen in Telegram."""
+        await self.conn.execute(
+            """UPDATE workflow SET
+          raw=json_set(raw,'$.availability',?,'$.verified',strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+          evaluation=json_set(coalesce(evaluation,'{}'),'$.score',0,'$.category','Low',
+              '$.reject',json_array(?),'$.explanation',?),
+          phase='filtered',generation=generation+1,delivery='idle'
+          WHERE canonical=? OR id IN
+             (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
+            (state, state, state, f"https://hh.ru/vacancy/{external_id}", external_id),
+        )

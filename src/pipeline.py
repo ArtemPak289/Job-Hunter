@@ -5,7 +5,8 @@ import json
 import logging
 import random
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from src.applications import Applications
@@ -53,7 +54,21 @@ class VacancyPipeline:
         """Sources may acknowledge a checkpoint after this returns, even if LLM or bot is offline."""
         if not raw.external_id.strip() or not raw.title.strip():
             raise ValueError("Missing vacancy identity")
-        data = json.dumps(asdict(raw))
+        if raw.published:
+            try:
+                published = datetime.fromisoformat(raw.published)
+                if published.tzinfo is not None:
+                    raw = replace(
+                        raw,
+                        published=published.astimezone(UTC).isoformat(
+                            timespec="seconds"
+                        ),
+                    )
+            except ValueError:
+                # The matcher attaches an explicit warning, never invent a date.
+                pass
+        fields = asdict(raw)
+        data = json.dumps(fields)
         url = canonical(raw.application_url) or canonical(raw.url)
         fp = fingerprint(raw)
         async with self._intake:
@@ -85,9 +100,17 @@ class VacancyPipeline:
                 "CANCELLED",
             }:
                 return i
+            if (
+                raw.source == "hh"
+                and not raw.verified
+                and old.get("availability") == raw.availability == "open"
+            ):
+                # Only a verified observation may extend the publication window.
+                fields["published"] = old.get("published")
+                data = json.dumps(fields)
             if raw.source == "hh" and raw.verified:
                 old["verified"] = raw.verified
-            if old == json.loads(data):
+            if old == fields:
                 if raw.verified:
                     await self.db.conn.execute(
                         "UPDATE workflow SET raw=? WHERE id=?", (data, i)
@@ -95,16 +118,6 @@ class VacancyPipeline:
                 return i
             if raw.source not in {"hh", "tg"}:
                 return i
-            if (
-                raw.source == "hh"
-                and not raw.verified
-                and raw.availability == "open"
-                and old.get("published") != raw.published
-            ):
-                # Synthetic feeds can provide the retrieval time as publication.
-                # Do not duplicate work for an otherwise identical observation.
-                if (old | {"published": raw.published}) == json.loads(data):
-                    return i
             if row["status"] == "REQUIRES_MANUAL_ACTION":
                 # The owner might have applied already. Preserve reconciliation,
                 # revoke the stale approval and never queue another handoff.

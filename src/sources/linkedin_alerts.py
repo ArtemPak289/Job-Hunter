@@ -1,5 +1,6 @@
 """Local, explicitly supplied alert mail only. Never follow tracking links."""
 
+import asyncio
 import re
 from email import policy
 from email.parser import BytesParser
@@ -13,11 +14,19 @@ from src.models import RawVacancy
 
 def parse_mail(data: bytes):
     mail = BytesParser(policy=policy.default).parsebytes(data)
-    part = mail.get_body(preferencelist=("html", "plain"))
-    if not part:
-        return
-    text = part.get_content()
-    if part.get_content_type() == "text/html":
+    seen = set()
+    for kind in ("html", "plain"):
+        part = mail.get_body(preferencelist=(kind,))
+        if not part:
+            continue
+        for job in _extract(part.get_content(), kind):
+            if job.external_id not in seen:
+                seen.add(job.external_id)
+                yield job
+
+
+def _extract(text: str, kind: str):
+    if kind == "html":
         for a in BeautifulSoup(text, "html.parser").select("a[href]"):
             url = canonical(str(a["href"]))
             title = a.get_text(" ", strip=True)
@@ -30,10 +39,20 @@ def parse_mail(data: bytes):
             card = a.find_parent(["article", "td", "li", "tr"]) or a.parent
             if card is None:
                 continue
+            # Group nested title spans into a single label, without treating
+            # the publication date as a company or location.
+            date = card.find("time")
+            published = (
+                str(date.get("datetime")) if date and date.get("datetime") else None
+            )
+            if date:
+                date.extract()
+            a.clear()
+            a.append(title)
             lines = list(card.stripped_strings)
             rest = lines[lines.index(title) + 1 :] if title in lines else []
             info = rest[0].split(" · ", 1) if rest else []
-            date = card.find("time")
+
             yield RawVacancy(
                 "linkedin",
                 url.split("/")[-1],
@@ -46,9 +65,7 @@ def parse_mail(data: bytes):
                 else rest[1]
                 if len(rest) > 1
                 else None,
-                published=str(date.get("datetime"))
-                if date and date.get("datetime")
-                else None,
+                published=published,
             )
     else:
         for m in re.finditer(
@@ -64,7 +81,7 @@ def parse_mail(data: bytes):
                     m[2],
                     location=m[3],
                     url=url,
-                    raw_text=m[0],
+                    raw_text="\n".join([m[1], m[2], m[3], url]),
                 )
 
 
@@ -79,20 +96,33 @@ class Alerts:
             raise FileNotFoundError()
         failed = False
         for file in self.path.glob("*.eml"):
-            if file.is_symlink() or not file.is_file() or file.stat().st_size > 2000000:
-                continue
-            key = "mail:" + digest(str(file) + str(file.stat().st_mtime_ns))
-            if await self.db.value(key):
-                continue
             try:
-                jobs = list(parse_mail(file.read_bytes()))
+                if (
+                    file.is_symlink()
+                    or not file.is_file()
+                    or file.stat().st_size > 2000000
+                ):
+                    failed = True
+                    continue
+                key = "mail:" + digest(str(file) + str(file.stat().st_mtime_ns))
+                if await self.db.value(key):
+                    continue
+                jobs = await asyncio.to_thread(_read_mail, file)
                 for job in jobs:
                     await self.emit(job)
                 if jobs:
                     await self.db.put(key, "1")
                 else:
                     failed = True
-            except (ValueError, UnicodeError, LookupError, TypeError):
+            except (ValueError, UnicodeError, LookupError, TypeError, OSError):
                 failed = True
         if failed:
             raise ValueError("Unrecognized email")
+
+
+def _read_mail(file: Path) -> list[RawVacancy]:
+    with file.open("rb") as stream:
+        data = stream.read(2000001)
+    if len(data) > 2000000:
+        raise ValueError("Mail too large")
+    return list(parse_mail(data))
