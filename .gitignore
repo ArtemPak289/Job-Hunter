@@ -29,3 +29,23 @@ __pycache__/
 # OS & logs
 .DS_Store
 *.log
+data/
+*.sqlite*
+*.eml
+*.csv
+.coverage*
+profile.private*
+resume*
+*oauth*.json
+*storage*state*.json
+debug/
+*.har
+*.db-journal
+*.db.backup*
+*.backup
+*.bak
+*token*.json
+*.pdf
+*.docx
+*.session
+*.sqlite3*

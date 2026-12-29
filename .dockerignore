@@ -1,0 +1,8 @@
+*
+!src/
+!src/**/*.py
+!src/schema.sql
+!filters.yaml
+!requirements.txt
+**/__pycache__/
+!scripts/auth_tg.py

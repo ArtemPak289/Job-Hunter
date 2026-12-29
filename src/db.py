@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Self
 
 import aiosqlite
 
-from src.models import VacancyRecord, VacancySource, VacancyStatus
+from src.matching import canonical, fingerprint
+from src.models import RawVacancy, VacancyRecord, VacancySource, VacancyStatus
 
 _VALID_STATUSES = {status.value for status in VacancyStatus}
 
@@ -71,14 +74,83 @@ class Database:
             return
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        conn = await aiosqlite.connect(self.path)
+        conn = await aiosqlite.connect(self.path, isolation_level=None)
         conn.row_factory = aiosqlite.Row
         if self.path != ":memory:":
             await conn.execute("PRAGMA journal_mode=WAL;")
             await conn.execute("PRAGMA busy_timeout=5000;")
-        await conn.executescript(_SCHEMA_SQL)
+        await conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            version = list(await conn.execute_fetchall("PRAGMA user_version"))[0][0]
+            if version > 2:
+                raise RuntimeError("Unsupported schema")
+            if version == 0:
+                await conn.executescript(_SCHEMA_SQL)
+            if version < 2:
+                schema = Path(__file__).with_name("schema.sql").read_text()
+                if version == 1:
+                    schema = schema.replace(
+                        "BEGIN IMMEDIATE;",
+                        "BEGIN IMMEDIATE; DROP TRIGGER IF EXISTS ingest; DROP INDEX IF EXISTS content;",
+                    )
+                await conn.executescript(schema)
+                if version == 0:
+                    await self._import_legacy(conn)
+                else:
+                    await conn.execute(
+                        "INSERT INTO reservations(id,at) SELECT id,approved FROM applications WHERE approved IS NOT NULL AND status!='APPROVED'"
+                    )
+                await conn.execute("PRAGMA user_version=2")
+                await conn.execute("COMMIT")
+        except BaseException:
+            await conn.close()
+            raise
         await conn.commit()
         self._conn = conn
+
+    @staticmethod
+    async def _import_legacy(conn: aiosqlite.Connection) -> None:
+        # Preserve original letters and sent history. Only retry previously failed sends.
+        async with conn.execute("SELECT * FROM vacancies") as cursor:
+            async for row in cursor:
+                v = _row_to_vacancy(row)
+                raw = RawVacancy(
+                    v.source,
+                    v.external_id,
+                    v.title,
+                    v.company,
+                    v.salary,
+                    v.url,
+                    v.raw_text,
+                    v.has_test,
+                )
+                url = canonical(v.url)
+                if url and await conn.execute_fetchall(
+                    "SELECT 1 FROM workflow WHERE canonical=?", (url,)
+                ):
+                    url = None
+                await conn.execute(
+                    "INSERT INTO workflow(id,raw,canonical,fingerprint,phase) VALUES(?,?,?,?,?)",
+                    (
+                        v.id,
+                        json.dumps(asdict(raw)),
+                        url,
+                        fingerprint(raw),
+                        "pending" if v.status == "send_failed" else "legacy",
+                    ),
+                )
+                await conn.execute(
+                    "INSERT INTO aliases VALUES(?,?,?)", (v.source, v.external_id, v.id)
+                )
+                if v.cover_letter and v.status not in ("applied", "skipped"):
+                    await conn.execute(
+                        "INSERT INTO letters(id,revision,content,provider,created) VALUES(?,1,?,'legacy',unixepoch(?))",
+                        (v.id, v.cover_letter, v.created_at),
+                    )
+                    await conn.execute(
+                        "UPDATE workflow SET delivery=? WHERE id=?",
+                        ("pending" if v.status == "send_failed" else "sent", v.id),
+                    )
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -94,7 +166,9 @@ class Database:
     ) -> bool:
         src = str(source)
         if include_send_failed:
-            query = "SELECT 1 FROM vacancies WHERE source = ? AND external_id = ? LIMIT 1"
+            query = (
+                "SELECT 1 FROM vacancies WHERE source = ? AND external_id = ? LIMIT 1"
+            )
             params: tuple[object, ...] = (src, external_id)
         else:
             query = (
@@ -242,3 +316,20 @@ class Database:
                 if src in stats:
                     stats[src] = int(row["cnt"])
         return stats
+
+    async def rows(self, sql: str, *args: object) -> list[aiosqlite.Row]:
+        async with self.conn.execute(sql, args) as cur:
+            return list(await cur.fetchall())
+
+    async def one(self, sql: str, *args: object):
+        rows = await self.rows(sql, *args)
+        return rows[0] if rows else None
+
+    async def put(self, key: str, value: str):
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO state VALUES(?,?)", (key, value)
+        )
+
+    async def value(self, key: str, default: str = "") -> str:
+        row = await self.one("SELECT value FROM state WHERE name=?", key)
+        return row[0] if row else default

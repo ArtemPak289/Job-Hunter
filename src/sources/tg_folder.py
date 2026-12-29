@@ -200,7 +200,10 @@ def extract_tg_title(raw_text: str, max_len: int = 120) -> str:
 class TGFolderListener:
     """Strictly read-only listener for a configured Telegram folder."""
 
-    def __init__(self, settings: Settings, on_vacancy: VacancyCallback) -> None:
+    def __init__(
+        self, settings: Settings, on_vacancy: VacancyCallback, db=None
+    ) -> None:
+        self.db = db
         self.settings = settings
         self.on_vacancy = on_vacancy
         self._client: TelegramClient | None = None
@@ -219,7 +222,9 @@ class TGFolderListener:
 
     async def start(self) -> None:
         if not self.settings.tg_enabled:
-            logger.info("TG_API_ID/TG_API_HASH not configured — Telegram folder listener disabled.")
+            logger.info(
+                "TG_API_ID/TG_API_HASH not configured — Telegram folder listener disabled."
+            )
             return
 
         assert self.settings.tg_api_id is not None
@@ -228,6 +233,7 @@ class TGFolderListener:
             session_path,
             self.settings.tg_api_id,
             self.settings.tg_api_hash,
+            sequential_updates=True,
         )
         self._client = client
 
@@ -237,7 +243,7 @@ class TGFolderListener:
         if not await client.is_user_authorized():
             self.authorized = False
             logger.warning(
-                "Telethon session %s is not authorized. Run `python scripts/auth_tg.py` first. "
+                "Telethon session %s is not authorized. Run `python -m scripts.auth_tg` first. "
                 "Telegram folder listener will stay idle.",
                 session_path,
             )
@@ -250,6 +256,9 @@ class TGFolderListener:
             client.add_event_handler(
                 self._handle_new_message,
                 events.NewMessage(incoming=True),
+            )
+            client.add_event_handler(
+                self._handle_new_message, events.MessageEdited(incoming=True)
             )
             self._handler_registered = True
 
@@ -266,6 +275,16 @@ class TGFolderListener:
             self._client,
             self.settings.tg_folder_name,
         )
+        for channel in self.settings.tg_channels:
+            if channel >= 0:
+                continue
+            entity = await self._client.get_entity(channel)
+            if isinstance(entity, (Channel, Chat)):
+                chats.append(
+                    MonitoredChat(
+                        channel, entity.title, getattr(entity, "username", None)
+                    )
+                )
         self._monitored_chats = {chat.chat_id: chat for chat in chats}
         return chats
 
@@ -282,6 +301,35 @@ class TGFolderListener:
         if not raw_text:
             return
 
+        await self.consume(chat, message, raw_text)
+
+    async def poll_once(self):
+        if not self._client or not self._client.is_connected():
+            self._handler_registered = False
+            await self.start()
+        if self._client is None or not self.authorized:
+            raise PermissionError()
+        if not self.monitored_chats:
+            await self.sync_folder()
+            if not self.monitored_chats:
+                raise LookupError("Empty folder")
+        if self.settings.tg_backfill:
+            for chat in self.monitored_chats:
+                checkpoint = int(await self.db.value(f"tg:{chat.chat_id}", "0"))
+                messages = await self._client.get_messages(
+                    chat.chat_id, limit=self.settings.tg_backfill, min_id=checkpoint
+                )
+                for msg in reversed(messages):
+                    if msg.raw_text and not msg.out:
+                        await self.consume(chat, msg, msg.raw_text.strip())
+                    await self.db.put(f"tg:{chat.chat_id}", str(msg.id))
+
+    async def consume(self, chat, message, raw_text):
+        def field(pattern):
+            m = re.search(r"(?im)^(?:" + pattern + r")\s*[:–-]\s*(.+)$", raw_text)
+            return m[1].strip() if m else None
+
+        link = re.search(r"https://[\w.-]+/(?:vacancy|jobs/view)/\d+", raw_text)
         title = extract_tg_title(raw_text)
         url = build_tg_message_url(chat, int(message.id))
         external_id = f"{chat.chat_id}:{message.id}"
@@ -290,17 +338,17 @@ class TGFolderListener:
             source=VacancySource.TG,
             external_id=external_id,
             title=title,
-            company="",
-            salary=None,
+            company=field("company|компания") or "",
+            location=field("location|город|локация"),
+            application_url=link[0] if link else None,
+            published=message.date.isoformat(),
+            salary=field("salary|зарплата|вилка"),
             url=url,
             raw_text=raw_text,
             has_test=False,
             source_name=chat.display_name,
         )
-        try:
-            await self.on_vacancy(vacancy)
-        except Exception as exc:
-            logger.exception("Error processing TG message %s: %s", external_id, exc)
+        await self.on_vacancy(vacancy)
 
     async def stop(self) -> None:
         if self._client is not None:

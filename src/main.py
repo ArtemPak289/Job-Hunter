@@ -1,11 +1,16 @@
-from __future__ import annotations
-
 import asyncio
+import json
 import logging
+import os
+import random
 import signal
-import sys
+import time
+from datetime import UTC, datetime
+from typing import Protocol
+from zoneinfo import ZoneInfo
 
-from src.appliers.hh_playwright import HHPlaywrightApplier
+import httpx
+
 from src.bot import JobRadarBot
 from src.config import load_settings
 from src.cover_letter import CoverLetterGenerator, build_llm_provider
@@ -13,134 +18,164 @@ from src.db import Database
 from src.filters import VacancyFilter
 from src.pipeline import VacancyPipeline
 from src.sources.hh_poller import HHPoller
+from src.sources.linkedin_alerts import Alerts
 from src.sources.tg_folder import TGFolderListener
 
-logger = logging.getLogger(__name__)
+
+class Source(Protocol):
+    async def poll_once(self) -> object: ...
 
 
-def _configure_logging(level_name: str) -> None:
-    level = getattr(logging, level_name.upper(), logging.INFO)
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    # Reduce noisy library logs
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("telethon").setLevel(logging.WARNING)
-
-
-async def run() -> None:
-    settings = load_settings()
-    _configure_logging(settings.log_level)
-
-    if not settings.bot_token.strip():
-        logger.error("BOT_TOKEN is missing in .env. Copy .env.example to .env and fill it in.")
-        sys.exit(1)
-
-    db = Database(settings.resolved_db_path)
-    await db.connect()
-
-    vacancy_filter = VacancyFilter.from_yaml(settings.resolved_filters_path)
-    llm_provider = build_llm_provider(settings)
-    cover_letter_gen = CoverLetterGenerator(
-        profile_path=settings.resolved_profile_path,
-        provider=llm_provider,
-    )
-    logger.info(
-        "Initialized filter (%d include / %d exclude_title) and cover letter generator (%s).",
-        len(vacancy_filter.include),
-        len(vacancy_filter.exclude_title),
-        cover_letter_gen.provider_label,
-    )
-
-    pipeline = VacancyPipeline(
-        db=db,
-        vacancy_filter=vacancy_filter,
-        cover_letter_gen=cover_letter_gen,
-    )
-    tg_listener = TGFolderListener(settings=settings, on_vacancy=pipeline.process)
-    hh_poller = HHPoller(
-        settings=settings,
-        db=db,
-        vacancy_filter=vacancy_filter,
-        on_vacancy=pipeline.process,
-    )
-    hh_applier = HHPlaywrightApplier(settings=settings)
-    if hh_applier.is_available():
-        logger.info(
-            "hh.uz Playwright auto-apply enabled (state: %s).",
-            hh_applier.state_path,
+class SafeLog(logging.Formatter):
+    def format(self, r):
+        # Drop third-party message bodies, tracebacks and arbitrary parameters.
+        return json.dumps(
+            dict(
+                time=r.created,
+                level=r.levelname,
+                component=r.name,
+                event=r.msg
+                if r.name in {__name__, "src.pipeline"}
+                else "library event",
+                context=r.args if r.name in {__name__, "src.pipeline"} else None,
+            )
         )
-    else:
-        logger.info(
-            "hh.uz Playwright state %s not found — auto-apply button will be hidden (manual mode).",
-            hh_applier.state_path.name,
-        )
-    bot_app = JobRadarBot(
-        settings=settings,
-        db=db,
-        cover_letter_gen=cover_letter_gen,
-        hh_poller=hh_poller,
-        hh_applier=hh_applier,
-        tg_listener=tg_listener,
-    )
-    pipeline.send_card = bot_app.send_vacancy_card
 
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
 
-    def _request_shutdown(sig_name: str) -> None:
-        if not stop_event.is_set():
-            logger.info("Received %s — initiating graceful shutdown...", sig_name)
-            stop_event.set()
-            asyncio.create_task(bot_app.stop_polling())
+def classify(e):
+    code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+    if (
+        code in (401, 403)
+        or isinstance(e, PermissionError)
+        or "Unauthorized" in type(e).__name__
+    ):
+        return "AUTH_REQUIRED"
+    if code == 429 or "FloodWait" in type(e).__name__:
+        return "RATE_LIMITED"
+    if isinstance(e, (TimeoutError, httpx.TransportError)):
+        return "UNAVAILABLE"
+    return "DEGRADED"
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
+
+async def supervise(db, name, operation, interval):
+    key = "source." + name
+    failures = 0
+    while True:
+        delay = interval
         try:
-            loop.add_signal_handler(sig, _request_shutdown, sig.name)
-        except NotImplementedError:
-            pass
+            await operation()
+            failures = 0
+            state = "HEALTHY"
+            await db.put(
+                "last." + name, datetime.now(UTC).isoformat(timespec="seconds")
+            )
+        except Exception as e:
+            state = classify(e)
+            failures += 1
+            delay = min(interval, 2 ** min(8, failures)) + random.random()
+            if (
+                state in {"AUTH_REQUIRED", "RATE_LIMITED"}
+                or isinstance(e, httpx.HTTPStatusError)
+                and e.response.status_code < 500
+            ):
+                delay = max(interval, 60, getattr(e, "seconds", 0))
+                if isinstance(e, httpx.HTTPStatusError):
+                    wait = e.response.headers.get("Retry-After", "")
+                    if wait.isdecimal():
+                        delay = max(delay, int(wait))
+            logging.getLogger(__name__).warning(
+                "operation failed %s %s", name, type(e).__name__
+            )
+        await db.put(
+            key, state + " last success " + await db.value("last." + name, "never")
+        )
+        await asyncio.sleep(delay)
 
-    tasks: list[asyncio.Task[None]] = []
-    try:
-        await tg_listener.start()
-        tasks.append(asyncio.create_task(hh_poller.run_forever(stop_event), name="hh_poller"))
-        tasks.append(asyncio.create_task(bot_app.start_polling(), name="aiogram_bot"))
 
-        # Wait until shutdown signal or one of the main tasks crashes
-        stop_task = asyncio.create_task(stop_event.wait(), name="stop_event")
-        tasks.append(stop_task)
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for finished in done:
-            if finished.get_name() != "stop_event" and finished.exception() is not None:
-                logger.error(
-                    "Task %s terminated with error: %s",
-                    finished.get_name(),
-                    finished.exception(),
-                )
-        stop_event.set()
-        await bot_app.stop_polling()
-    finally:
-        for task in tasks:
-            if not task.done():
+async def run():
+    os.umask(0o077)
+    c = load_settings()
+    handler = logging.StreamHandler()
+    handler.setFormatter(SafeLog())
+    logging.basicConfig(level=c.log_level, handlers=[handler], force=True)
+    stop = asyncio.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+    async with Database(c.resolved_db_path) as db:
+        filters = VacancyFilter.from_yaml(c.resolved_filters_path)
+        p = VacancyPipeline(
+            db=db,
+            vacancy_filter=filters,
+            cover_letter_gen=CoverLetterGenerator(
+                c.resolved_profile_path, build_llm_provider(c)
+            ),
+            settings=c,
+        )
+        await p.recover()
+        tg = TGFolderListener(c, p.process, db)
+        hh = HHPoller(c, db, filters, p.process) if c.hh_enabled else None
+        bot = JobRadarBot(p, tg) if c.bot_token else None
+        sources: dict[str, tuple[Source | None, int]] = {
+            "hh": (hh, 60 * c.hh_poll_interval_minutes),
+            "tg": (tg if c.tg_enabled else None, 120),
+            "linkedin": (
+                Alerts(c.alert_dir, db, p.process) if c.alert_dir else None,
+                60,
+            ),
+        }
+        tasks = []
+
+        async def heartbeat():
+            while True:
+                await db.put("heartbeat", str(time.time()))
+                await asyncio.sleep(30)
+
+        async def maintenance():
+            if c.app_mode != "discover" and await db.value("paused") != "1":
+                await p.drain()
+                now = datetime.now(ZoneInfo(c.app_timezone))
+                day = now.date().isoformat()
+                if bot and now.hour >= 9 and await db.value("digest") != day:
+                    await bot.send(await bot.stats(time.time() - 86400))
+                    await db.put("digest", day)
+
+        async def polling():
+            assert bot is not None
+            await bot.dp.start_polling(
+                bot.bot,
+                handle_signals=False,
+                close_bot_session=False,
+                tasks_concurrency_limit=4,
+            )
+
+        try:
+            for name, (source, interval) in sources.items():
+                await db.put("source." + name, "UNAVAILABLE" if source else "DISABLED")
+                if source:
+                    tasks.append(
+                        asyncio.create_task(
+                            supervise(db, name, source.poll_once, interval)
+                        )
+                    )
+            if bot:
+                p.send_card = bot.send_vacancy_card
+                tasks.append(asyncio.create_task(supervise(db, "bot", polling, 30)))
+            tasks.append(asyncio.create_task(supervise(db, "worker", maintenance, 5)))
+            tasks.append(asyncio.create_task(heartbeat()))
+            tasks.append(asyncio.create_task(stop.wait()))
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
                 task.cancel()
-        if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-
-        await tg_listener.stop()
-        await hh_poller.close()
-        await bot_app.close()
-        await db.close()
-        logger.info("Job Radar stopped cleanly.")
-
-
-def main() -> None:
-    try:
-        asyncio.run(run())
-    except KeyboardInterrupt:
-        pass
+            await tg.stop()
+            if hh:
+                await hh.close()
+            if bot:
+                await bot.bot.session.close()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(run())

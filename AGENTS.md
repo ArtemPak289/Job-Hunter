@@ -595,3 +595,7 @@ Make reasonable decisions independently.
 Implement, test, verify, document, and continue.
 
 Do not stop at planning.
+
+## Repository verification for the v1 candidate
+
+Run the locked Python 3.12 workflow in docs/TESTING.md including scripts/smoke.sh. Use one worker process per database. Keep platform submission manual and preserve the API denial regressions. The profile is seeded into the Docker volume separately. See docs/DEPLOYMENT.md for the trusted CA build option.

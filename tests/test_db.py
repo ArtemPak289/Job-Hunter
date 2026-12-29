@@ -141,7 +141,10 @@ async def test_send_failed_status_and_retry(db: Database, tmp_path: Path) -> Non
     assert rec is not None
     # Default vacancy_exists excludes send_failed so pollers retry undelivered items
     assert await db.vacancy_exists(VacancySource.HH, "555") is False
-    assert await db.vacancy_exists(VacancySource.HH, "555", include_send_failed=True) is True
+    assert (
+        await db.vacancy_exists(VacancySource.HH, "555", include_send_failed=True)
+        is True
+    )
 
     stats = await db.get_stats()
     assert stats["send_failed"] == 1
@@ -149,9 +152,13 @@ async def test_send_failed_status_and_retry(db: Database, tmp_path: Path) -> Non
     assert await db.get_vacancy(rec.id) is None
 
 
-async def test_pipeline_marks_send_failed_and_retries(db: Database, tmp_path: Path) -> None:
+async def test_pipeline_marks_send_failed_and_retries(
+    db: Database, tmp_path: Path
+) -> None:
     vf = VacancyFilter(include=["Java", "Spring"])
-    cl_gen = CoverLetterGenerator(profile_path=tmp_path / "missing_profile.md", provider=None)
+    cl_gen = CoverLetterGenerator(
+        profile_path=tmp_path / "missing_profile.md", provider=None
+    )
 
     raw = RawVacancy(
         source=VacancySource.HH,
@@ -208,7 +215,9 @@ async def test_pipeline_marks_send_failed_when_sender_returns_none(
     tmp_path: Path,
 ) -> None:
     vf = VacancyFilter(include=["Java"])
-    cl_gen = CoverLetterGenerator(profile_path=tmp_path / "missing_profile.md", provider=None)
+    cl_gen = CoverLetterGenerator(
+        profile_path=tmp_path / "missing_profile.md", provider=None
+    )
 
     async def none_sender(record, source_name):
         return None

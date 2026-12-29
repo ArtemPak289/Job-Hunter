@@ -5,11 +5,13 @@ from enum import StrEnum
 
 
 class VacancySource(StrEnum):
+    LINKEDIN = "linkedin"
     TG = "tg"
     HH = "hh"
 
 
 class VacancyStatus(StrEnum):
+    SAVED = "saved"
     NEW = "new"
     APPLIED = "applied"
     SKIPPED = "skipped"
@@ -29,6 +31,19 @@ class RawVacancy:
     source_name: str = ""
     experience: str | None = None
     location: str | None = None
+    published: str | None = None
+    verified: str | None = None
+    availability: str = "unknown"
+    eligible: bool | None = None
+    work_format: str | None = None
+    employment: str | None = None
+    seniority: str | None = None
+    required: list[str] = field(default_factory=list)
+    preferred: list[str] = field(default_factory=list)
+    salary_min: int | None = None
+    salary_max: int | None = None
+    currency: str | None = None
+    application_url: str | None = None
 
 
 @dataclass(slots=True)

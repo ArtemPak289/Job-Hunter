@@ -6,7 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 from src.config import Settings
 from src.db import Database
 from src.filters import VacancyFilter
-from src.models import RawVacancy, VacancySource
+from src.models import RawVacancy
 
 logger = logging.getLogger(__name__)
 
@@ -25,20 +25,12 @@ HH_SEARCH_URL = f"{HH_WEB_BASE}/search/vacancy"
 
 _SEARCH_TEXT = (
     'Java OR Spring OR Camunda OR BPMN OR Golang OR "Go developer" '
-    'OR "Go разработчик" OR Backend OR Бэкенд'
+    'OR "Go разработчик" OR Backend OR Бэкенд OR "Backend intern"'
 )
 _EXPERIENCES = ("noExperience", "between1And3")
 _MAX_PAGES_PER_QUERY = 2
 _REQUEST_THROTTLE_SECONDS = 0.25
 
-_WEB_HEADERS: dict[str, str] = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-}
 
 _BLOCK_TAG_RE = re.compile(r"</?(?:p|div|br|li|ul|ol|h[1-6]|tr)\b[^>]*>", re.IGNORECASE)
 _ANY_TAG_RE = re.compile(r"<[^>]+>")
@@ -85,7 +77,7 @@ def format_salary(salary: dict[str, Any] | None) -> str | None:
         currency = "RUB"
     gross = salary.get("gross")
 
-    def _fmt(val: int | float) -> str:
+    def _fmt(val: float) -> str:
         return f"{int(val):,}".replace(",", " ")
 
     if sal_from and sal_to:
@@ -133,7 +125,9 @@ def _parse_initial_state_vacancies(soup: BeautifulSoup) -> list[dict[str, Any]]:
     except (ValueError, TypeError):
         return []
     search_result = data.get("vacancySearchResult") if isinstance(data, dict) else None
-    vacancies = search_result.get("vacancies") if isinstance(search_result, dict) else None
+    vacancies = (
+        search_result.get("vacancies") if isinstance(search_result, dict) else None
+    )
     if not isinstance(vacancies, list):
         return []
 
@@ -156,7 +150,8 @@ def _parse_initial_state_vacancies(soup: BeautifulSoup) -> list[dict[str, Any]]:
                 {
                     "from": comp_obj.get("from"),
                     "to": comp_obj.get("to"),
-                    "currency": comp_obj.get("currencyCode") or comp_obj.get("currency"),
+                    "currency": comp_obj.get("currencyCode")
+                    or comp_obj.get("currency"),
                     "gross": comp_obj.get("gross"),
                 }
             )
@@ -187,7 +182,7 @@ def _parse_initial_state_vacancies(soup: BeautifulSoup) -> list[dict[str, Any]]:
 def parse_search_results_html(html_text: str) -> list[dict[str, Any]]:
     """Parse vacancy cards from tashkent.hh.uz/search/vacancy HTML."""
     soup = BeautifulSoup(html_text, "html.parser")
-    cards = soup.select('[data-qa="vacancy-serp__vacancy"]')
+    cards = list(soup.select('[data-qa="vacancy-serp__vacancy"]'))
     if not cards:
         cards = [
             el
@@ -195,7 +190,7 @@ def parse_search_results_html(html_text: str) -> list[dict[str, Any]]:
             if el.find("a", href=_VACANCY_ID_RE)
         ]
     if not cards:
-        cards = soup.select("div.serp-item")
+        cards = list(soup.select("div.serp-item"))
 
     results: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -259,9 +254,7 @@ def parse_vacancy_detail_html(html_text: str, vacancy_id: str) -> dict[str, Any]
     company_node = soup.select_one('[data-qa="vacancy-company-name"]')
     salary_node = soup.select_one('[data-qa="vacancy-salary"]')
     desc_node = soup.select_one('[data-qa="vacancy-description"]')
-    skill_nodes = soup.select(
-        '[data-qa="skills-element"], [data-qa="bloko-tag__text"]'
-    )
+    skill_nodes = soup.select('[data-qa="skills-element"], [data-qa="bloko-tag__text"]')
 
     skills: list[str] = []
     seen_skills: set[str] = set()
@@ -303,361 +296,118 @@ class HHPoller:
         db: Database,
         vacancy_filter: VacancyFilter,
         on_vacancy: VacancyCallback,
-        *,
-        api_client: httpx.AsyncClient | None = None,
-        web_client: httpx.AsyncClient | None = None,
-    ) -> None:
-        self.settings = settings
+        api_client=None,
+    ):
+        self.c = settings
         self.db = db
-        self.vacancy_filter = vacancy_filter
-        self.on_vacancy = on_vacancy
+        self.emit = on_vacancy
+        self.experience = vacancy_filter.allowed_hh_experience
+        headers = {"User-Agent": settings.hh_user_agent}
+        if settings.hh_token:
+            headers["Authorization"] = "Bearer " + settings.hh_token
+        self.client = api_client or httpx.AsyncClient(
+            base_url=HH_API_BASE, headers=headers, timeout=settings.request_timeout
+        )
 
-        self._client: httpx.AsyncClient | None = api_client
-        self._web_client: httpx.AsyncClient | None = web_client
-        self._owns_api_client = api_client is None
-        self._owns_web_client = web_client is None
+    async def close(self):
+        await self.client.aclose()
 
-        self.last_poll_at: datetime | None = None
-        self.last_poll_found: int = 0
-        self.last_poll_error: str | None = None
-        self.last_poll_mode: str = "idle"  # "idle" | "api" | "html_fallback"
+    async def get(self, path, params=None):
+        import random
 
-    def _api_headers(self) -> dict[str, str]:
-        return {
-            "User-Agent": self.settings.hh_user_agent,
-            "HH-User-Agent": self.settings.hh_user_agent,
-            "Accept": "application/json",
-        }
-
-    def _get_api_client(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(
-                base_url=HH_API_BASE,
-                headers=self._api_headers(),
-                timeout=20.0,
-            )
-            self._owns_api_client = True
-        return self._client
-
-    def _get_web_client(self) -> httpx.AsyncClient:
-        if self._web_client is None or self._web_client.is_closed:
-            self._web_client = httpx.AsyncClient(
-                base_url=HH_WEB_BASE,
-                headers=_WEB_HEADERS,
-                follow_redirects=True,
-                timeout=20.0,
-            )
-            self._owns_web_client = True
-        return self._web_client
-
-    async def close(self) -> None:
-        if self._owns_api_client and self._client is not None and not self._client.is_closed:
-            await self._client.aclose()
-            self._client = None
-        if self._owns_web_client and self._web_client is not None and not self._web_client.is_closed:
-            await self._web_client.aclose()
-            self._web_client = None
-
-    async def _fetch_vacancy_detail_api(self, vacancy_id: str) -> tuple[dict[str, Any] | None, int | None]:
-        client = self._get_api_client()
-        try:
-            response = await client.get(f"/vacancies/{vacancy_id}")
-        except httpx.HTTPError as exc:
-            logger.warning("Failed to fetch hh API vacancy %s: %s", vacancy_id, exc)
-            return None, None
-        if response.status_code != 200:
-            logger.warning("hh API /vacancies/%s returned %s", vacancy_id, response.status_code)
-            return None, response.status_code
-        return response.json(), 200
-
-    async def _fetch_vacancy_detail_html(self, vacancy_id: str) -> tuple[dict[str, Any] | None, bool]:
-        """Returns (detail_dict_or_none, captcha_detected)."""
-        client = self._get_web_client()
-        try:
-            response = await client.get(f"/vacancy/{vacancy_id}")
-        except httpx.HTTPError as exc:
-            logger.warning("Failed to fetch hh HTML vacancy %s: %s", vacancy_id, exc)
-            return None, False
-        if response.status_code != 200:
-            logger.warning("hh HTML /vacancy/%s returned %s", vacancy_id, response.status_code)
-            return None, False
-        if is_captcha_html(response.text, str(response.url)):
-            logger.warning("CAPTCHA detected while fetching hh HTML vacancy %s.", vacancy_id)
-            return None, True
-        return parse_vacancy_detail_html(response.text, vacancy_id), False
-
-    def _scopes(self) -> list[tuple[str, dict[str, Any]]]:
-        return [
-            ("tashkent", {"area": self.settings.hh_area_id}),
-            ("remote", {"schedule": "remote"}),
-        ]
-
-    async def _poll_api(self) -> tuple[int, bool]:
-        """Poll public api.hh.ru/vacancies. Returns (new_count, should_fallback_to_html)."""
-        client = self._get_api_client()
-        seen_ids: set[str] = set()
-        new_count = 0
-
-        for scope_name, scope_params in self._scopes():
-            for experience in _EXPERIENCES:
-                for page in range(_MAX_PAGES_PER_QUERY):
-                    params: dict[str, Any] = {
-                        "text": _SEARCH_TEXT,
-                        "experience": experience,
-                        "period": 3,
-                        "order_by": "publication_time",
-                        "per_page": 50,
-                        "page": page,
-                        **scope_params,
-                    }
-                    try:
-                        response = await client.get("/vacancies", params=params)
-                    except httpx.HTTPError as exc:
-                        logger.warning(
-                            "hh API search failed (%s, %s, p%d): %s",
-                            scope_name,
-                            experience,
-                            page,
-                            exc,
-                        )
-                        self.last_poll_error = str(exc)
-                        break
-
-                    if response.status_code in (400, 403):
-                        logger.warning(
-                            "hh public API returned HTTP %s (%s, %s) — switching to HTML fallback on %s.",
-                            response.status_code,
-                            scope_name,
-                            experience,
-                            HH_SEARCH_URL,
-                        )
-                        return new_count, True
-
-                    if response.status_code != 200:
-                        logger.warning(
-                            "hh API search returned %s (%s, %s, p%d)",
-                            response.status_code,
-                            scope_name,
-                            experience,
-                            page,
-                        )
-                        self.last_poll_error = f"API HTTP {response.status_code}"
-                        break
-
-                    payload = response.json()
-                    items = payload.get("items") or []
-                    for item in items:
-                        vacancy_id = str(item.get("id") or "").strip()
-                        title = str(item.get("name") or "").strip()
-                        if not vacancy_id or not title or vacancy_id in seen_ids:
-                            continue
-                        seen_ids.add(vacancy_id)
-
-                        if self.vacancy_filter.is_title_excluded(title) is not None:
-                            continue
-                        if await self.db.vacancy_exists(VacancySource.HH, vacancy_id):
-                            continue
-
-                        await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
-                        detail, status_code = await self._fetch_vacancy_detail_api(vacancy_id)
-
-                        if detail is not None:
-                            raw_desc = html_to_text(str(detail.get("description") or ""))
-                            skills = [
-                                str(sk.get("name")).strip()
-                                for sk in (detail.get("key_skills") or [])
-                                if isinstance(sk, dict) and sk.get("name")
-                            ]
-                            full_text = _combine_description_and_skills(raw_desc, skills)
-                            employer = detail.get("employer") or item.get("employer") or {}
-                            area = detail.get("area") or item.get("area") or {}
-                            exp_obj = detail.get("experience") or item.get("experience") or {}
-                            salary_str = format_salary(detail.get("salary") or item.get("salary"))
-                            has_test = bool(detail.get("has_test", item.get("has_test", False)))
-                            url = str(detail.get("alternate_url") or item.get("alternate_url") or "")
-                            vacancy_title = str(detail.get("name") or title).strip()
-                            company_name = str(employer.get("name") or "").strip()
-                            location_name = str(area.get("name") or scope_name)
-                            exp_id = str(exp_obj.get("id") or experience)
-                        elif status_code in (400, 403):
-                            html_detail, captcha = await self._fetch_vacancy_detail_html(vacancy_id)
-                            if captcha or html_detail is None:
-                                continue
-                            full_text = _combine_description_and_skills(
-                                str(html_detail.get("description") or ""),
-                                list(html_detail.get("skills") or []),
-                            )
-                            vacancy_title = str(html_detail.get("title") or title).strip()
-                            company_name = str(html_detail.get("company") or "").strip()
-                            salary_str = html_detail.get("salary")
-                            has_test = bool(html_detail.get("has_test", False))
-                            url = str(html_detail.get("url") or f"{HH_WEB_BASE}/vacancy/{vacancy_id}")
-                            location_name = scope_name
-                            exp_id = experience
-                        else:
-                            continue
-
-                        vacancy = RawVacancy(
-                            source=VacancySource.HH,
-                            external_id=vacancy_id,
-                            title=vacancy_title,
-                            company=company_name,
-                            salary=salary_str,
-                            url=url or f"{HH_WEB_BASE}/vacancy/{vacancy_id}",
-                            raw_text=full_text,
-                            has_test=has_test,
-                            source_name="hh.uz",
-                            experience=exp_id,
-                            location=location_name,
-                        )
-                        result = await self.on_vacancy(vacancy)
-                        if result is not None:
-                            new_count += 1
-
-                    pages_total = int(payload.get("pages") or 0)
-                    if page + 1 >= pages_total or not items:
-                        break
-                    await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
-
-        return new_count, False
-
-    async def _poll_html_fallback(self, seen_ids: set[str] | None = None) -> int:
-        client = self._get_web_client()
-        seen = seen_ids if seen_ids is not None else set()
-        new_count = 0
-        detail_captcha_hit = False
-
-        for scope_name, scope_params in self._scopes():
-            for experience in _EXPERIENCES:
-                for page in range(_MAX_PAGES_PER_QUERY):
-                    params: dict[str, Any] = {
-                        "text": _SEARCH_TEXT,
-                        "experience": experience,
-                        "search_period": 3,
-                        "order_by": "publication_time",
-                        "page": page,
-                        **scope_params,
-                    }
-                    try:
-                        response = await client.get("/search/vacancy", params=params)
-                    except httpx.HTTPError as exc:
-                        logger.warning(
-                            "hh HTML search failed (%s, %s, p%d): %s",
-                            scope_name,
-                            experience,
-                            page,
-                            exc,
-                        )
-                        self.last_poll_error = str(exc)
-                        break
-
-                    if response.status_code != 200:
-                        logger.warning(
-                            "hh HTML search returned %s (%s, %s, p%d)",
-                            response.status_code,
-                            scope_name,
-                            experience,
-                            page,
-                        )
-                        self.last_poll_error = f"HTML HTTP {response.status_code}"
-                        break
-
-                    if is_captcha_html(response.text, str(response.url)):
-                        logger.warning("CAPTCHA detected on tashkent.hh.uz/search/vacancy — aborting HTML fallback.")
-                        self.last_poll_error = "hh.uz вернул капчу при HTML-парсинге"
-                        return new_count
-
-                    cards = parse_search_results_html(response.text)
-                    if not cards:
-                        break
-
-                    for card in cards:
-                        vacancy_id = str(card["id"])
-                        title = str(card["title"]).strip()
-                        if vacancy_id in seen:
-                            continue
-                        seen.add(vacancy_id)
-
-                        if self.vacancy_filter.is_title_excluded(title) is not None:
-                            continue
-                        if await self.db.vacancy_exists(VacancySource.HH, vacancy_id):
-                            continue
-
-                        full_text = str(card.get("snippet") or "")
-                        company_name = str(card.get("company") or "")
-                        salary_str = card.get("salary")
-                        has_test = bool(card.get("has_test", False))
-                        location_name = str(card.get("location") or scope_name)
-
-                        if not detail_captcha_hit:
-                            await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
-                            detail, captcha = await self._fetch_vacancy_detail_html(vacancy_id)
-                            if captcha:
-                                detail_captcha_hit = True
-                            elif detail is not None:
-                                desc = _combine_description_and_skills(
-                                    str(detail.get("description") or ""),
-                                    list(detail.get("skills") or []),
-                                )
-                                if desc:
-                                    full_text = desc
-                                title = str(detail.get("title") or title).strip()
-                                company_name = str(detail.get("company") or company_name).strip()
-                                salary_str = detail.get("salary") or salary_str
-                                has_test = bool(detail.get("has_test", has_test))
-
-                        vacancy = RawVacancy(
-                            source=VacancySource.HH,
-                            external_id=vacancy_id,
-                            title=title,
-                            company=company_name,
-                            salary=salary_str,
-                            url=str(card.get("url") or f"{HH_WEB_BASE}/vacancy/{vacancy_id}"),
-                            raw_text=full_text,
-                            has_test=has_test,
-                            source_name="hh.uz",
-                            experience=experience,
-                            location=location_name,
-                        )
-                        result = await self.on_vacancy(vacancy)
-                        if result is not None:
-                            new_count += 1
-
-                    await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
-
-        return new_count
+        for attempt in range(3):
+            try:
+                r = await self.client.get(path, params=params)
+                r.raise_for_status()
+                return r.json()
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code < 500 or attempt == 2:
+                    raise
+            except httpx.TransportError:
+                if attempt == 2:
+                    raise
+            await asyncio.sleep(2**attempt + random.random())
 
     async def poll_once(self) -> int:
-        new_count = 0
-        self.last_poll_error = None
-        try:
-            self.last_poll_mode = "api"
-            api_new, fallback_needed = await self._poll_api()
-            new_count += api_new
-            if fallback_needed:
-                self.last_poll_mode = "html_fallback"
-                fallback_new = await self._poll_html_fallback()
-                new_count += fallback_new
-        finally:
-            self.last_poll_at = datetime.now(timezone.utc)
-            self.last_poll_found = new_count
-
-        logger.info(
-            "hh.uz poll finished (mode=%s): %d new matching vacancy(ies).",
-            self.last_poll_mode,
-            new_count,
-        )
-        return new_count
-
-    async def run_forever(self, stop_event: asyncio.Event) -> None:
-        interval_seconds = self.settings.hh_poll_interval_minutes * 60
-        while not stop_event.is_set():
-            try:
-                await self.poll_once()
-            except Exception as exc:
-                self.last_poll_error = str(exc)
-                logger.exception("Unexpected error during hh.uz poll cycle: %s", exc)
-            try:
-                await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
-            except asyncio.TimeoutError:
-                continue
+        seen = set()
+        count = 0
+        for scope in ({"area": self.c.hh_area_id}, {"schedule": "remote"}):
+            for experience in sorted(self.experience) or [""]:
+                for page in range(self.c.hh_pages):
+                    params = dict(
+                        scope,
+                        text=_SEARCH_TEXT,
+                        page=page,
+                        per_page=50,
+                        order_by="publication_time",
+                    )
+                    if experience:
+                        params["experience"] = experience
+                    data = await self.get("/vacancies", params)
+                    for item in data["items"]:
+                        key = str(item["id"])
+                        if not key.isdecimal() or key in seen:
+                            continue
+                        seen.add(key)
+                        await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
+                        try:
+                            d = await self.get("/vacancies/" + key)
+                        except httpx.HTTPStatusError as e:
+                            if e.response.status_code not in (404, 410):
+                                raise
+                            d = dict(item, archived=True)
+                        if str(d["id"]) != key:
+                            raise ValueError("Unexpected vacancy")
+                        salary = d.get("salary") or {}
+                        skills = [x["name"] for x in d.get("key_skills") or []]
+                        state = (
+                            "archived"
+                            if d.get("archived")
+                            else "open"
+                            if d.get("archived") is False
+                            else "unknown"
+                        )
+                        if state == "archived":
+                            await self.db.conn.execute(
+                                """UPDATE workflow SET raw=json_set(raw,'$.availability','archived'),
+                            delivery='idle',phase='filtered' WHERE id IN (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
+                                (key,),
+                            )
+                        elif await self.db.vacancy_exists(
+                            "hh", key, include_send_failed=True
+                        ):
+                            await self.db.conn.execute(
+                                """UPDATE workflow SET raw=json_set(raw,'$.verified',?,'$.availability',?)
+                            WHERE id IN (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
+                                (datetime.now(UTC).isoformat(), state, key),
+                            )
+                            continue
+                        v = RawVacancy(
+                            "hh",
+                            key,
+                            d["name"],
+                            (d.get("employer") or {}).get("name", ""),
+                            format_salary(salary),
+                            d.get("alternate_url") or f"https://hh.ru/vacancy/{key}",
+                            _combine_description_and_skills(
+                                html_to_text(d.get("description") or ""), skills
+                            ),
+                            bool(d.get("has_test") or d.get("test")),
+                            experience=(d.get("experience") or {}).get("id"),
+                            location=(d.get("area") or {}).get("name"),
+                            published=d.get("published_at"),
+                            verified=datetime.now(UTC).isoformat(),
+                            availability=state,
+                            required=skills,
+                            work_format=(d.get("schedule") or {}).get("name"),
+                            employment=(d.get("employment") or {}).get("name"),
+                            salary_min=salary.get("from"),
+                            salary_max=salary.get("to"),
+                            currency=salary.get("currency"),
+                        )
+                        if await self.emit(v):
+                            count += 1
+                    await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
+                    if page + 1 >= data["pages"]:
+                        break
+        return count

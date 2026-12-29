@@ -3,13 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
-from pathlib import Path
-
-# Allow running directly as `python scripts/auth_tg.py`
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 
 from telethon import TelegramClient
 
@@ -18,6 +13,7 @@ from src.sources.tg_folder import resolve_folder_peers
 
 
 async def main() -> None:
+    os.umask(0o077)
     settings = load_settings()
     if not settings.tg_enabled:
         print(
@@ -38,14 +34,20 @@ async def main() -> None:
     await client.start()
     try:
         me = await client.get_me()
-        username = f"@{me.username}" if getattr(me, "username", None) else "(без username)"
+        username = (
+            f"@{me.username}" if getattr(me, "username", None) else "(без username)"
+        )
         print(f"Успешный вход: {me.first_name} {username} (id={me.id})\n")
 
         chats, all_folders = await resolve_folder_peers(client, settings.tg_folder_name)
         print("Доступные папки Telegram:")
         if all_folders:
             for name in all_folders:
-                marker = " <-- выбрана" if name.casefold() == settings.tg_folder_name.strip().casefold() else ""
+                marker = (
+                    " <-- выбрана"
+                    if name.casefold() == settings.tg_folder_name.strip().casefold()
+                    else ""
+                )
                 print(f"  - {name}{marker}")
         else:
             print("  (папки не найдены)")
