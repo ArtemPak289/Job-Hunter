@@ -15,6 +15,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from src.config import Settings
+from src.contacts import email_address, phone_number, recipient_link
 from src.db import Database
 from src.filters import VacancyFilter
 from src.matching import canonical
@@ -292,6 +293,38 @@ def _combine_description_and_skills(description: str, skills: list[str]) -> str:
     return f"{description}\n\n{skills_line}" if description else skills_line
 
 
+def _hh_contacts(data: dict) -> list[str]:
+    # Use only the fields included in the ordinary detail response. Keep them
+    # separate from raw_text so they aren't added to translation requests.
+    result = []
+    contact = data.get("contacts")
+    if isinstance(contact, dict):
+        email = contact.get("email")
+        if isinstance(email, str) and (address := email_address(email.strip())):
+            result.append(address)
+        phones = contact.get("phones")
+        if isinstance(phones, list):
+            for item in phones:
+                if (
+                    isinstance(item, dict)
+                    and item.get("country")
+                    and item.get("number")
+                ):
+                    number = "".join(
+                        str(item.get(k) or "") for k in ("country", "city", "number")
+                    )
+                    if phone := phone_number("+" + number.lstrip("+")):
+                        result.append(phone)
+    html_text = data.get("description")
+    if isinstance(html_text, str) and "href" in html_text.lower():
+        for anchor in BeautifulSoup(html_text, "html.parser").select("a[href]"):
+            if value := recipient_link(
+                anchor.get_text(" ", strip=True), str(anchor["href"])
+            ):
+                result.append(value)
+    return list(dict.fromkeys(result))[:3]
+
+
 def hh_headers(settings: Settings) -> dict[str, str]:
     headers = {
         "User-Agent": settings.hh_user_agent,
@@ -405,6 +438,7 @@ class HHPoller:
             verified=datetime.now(UTC).isoformat(),
             availability=state,
             required=skills,
+            contacts=_hh_contacts(d),
             work_format=", ".join(formats) or (d.get("schedule") or {}).get("name"),
             employment=(d.get("employment") or {}).get("name"),
             salary_min=salary.get("from"),

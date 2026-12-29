@@ -29,8 +29,11 @@ from src.presentation import (
     STAGES,
     WELCOME,
     card,
+    chunks,
     clip,
+    description,
     explanation,
+    letter_buttons,
     local_label,
     local_time,
     main_menu,
@@ -42,20 +45,6 @@ from src.translation import Translator
 
 def authorized(owner, user, chat):
     return bool(owner and owner == user == chat and owner > 0)
-
-
-def chunks(text: str):
-    """Conservatively count Telegram UTF-16 units, keeping all text."""
-    start = units = 0
-    for index, char in enumerate(text):
-        size = 2 if ord(char) > 0xFFFF else 1
-        if units + size > 4000:
-            yield text[start:index]
-            start = index
-            units = 0
-        units += size
-    if start < len(text):
-        yield text[start:]
 
 
 class JobRadarBot:
@@ -110,6 +99,17 @@ class JobRadarBot:
         else:
             await self.db.put("menu_error", "")
 
+    async def source_urls(self, i: int, raw: RawVacancy):
+        urls = [raw.url, raw.application_url, *raw.post_links]
+        urls.extend(
+            row[0]
+            for row in await self.db.rows(
+                "SELECT original_url FROM aliases WHERE id=? ORDER BY discovered DESC",
+                i,
+            )
+        )
+        return urls
+
     async def send_vacancy_card(self, v, source_name=None):
         r = await self.details(v.id)
         if not r:
@@ -122,14 +122,7 @@ class JobRadarBot:
             and self.c.app_mode != "discover"
             and v.status not in {"skipped", "applied"}
         )
-        urls = [raw.url, raw.application_url, *raw.post_links]
-        urls.extend(
-            row[0]
-            for row in await self.db.rows(
-                "SELECT original_url FROM aliases WHERE id=? ORDER BY discovered DESC",
-                v.id,
-            )
-        )
+        urls = await self.source_urls(v.id, raw)
         translation = None
         if self.c.app_mode != "discover" and uzbek(raw.title + "\n" + raw.raw_text):
             translation = await self.translator.russian(raw)
@@ -284,20 +277,18 @@ class JobRadarBot:
         r = await self.details(i)
         if not r or (r["revision"] or 0) != n:
             return await q.answer("Карточка устарела")
+        if action == "review":
+            return await self.upgrade_copy_button(q, i, r["content"])
         await q.answer()
         if action == "description":
-            raw = json.loads(r["raw"])
-            return await self.send(
-                raw.get("raw_text") or raw.get("title") or "Описание не указано"
-            )
+            raw = RawVacancy(**json.loads(r["raw"]))
+            return await self.send(description(raw, await self.source_urls(i, raw)))
         if action == "translate":
             return await self.translation(r)
         if action == "explain":
             return await self.send(explanation(json.loads(r["evaluation"] or "{}")))
         if not n:
             return
-        if action == "review":
-            return await self.send(r["content"])
         if action == "confirm":
             return await self.send(
                 f"Ты уже отправил отклик по вакансии #{i}? Эта кнопка только обновит историю.",
@@ -389,12 +380,44 @@ class JobRadarBot:
                     True,
                 )
                 if await self.apps.revise(i, n, letter):
-                    await self.send(f"Письмо обновлено · /letter {i}")
+                    await self.letter_updated(i, n + 1, letter[0])
                 else:
                     await self.send("Карточка устарела или закрыта")
 
             finally:
                 self.regenerating.discard(i)
+
+    async def upgrade_copy_button(self, q: CallbackQuery, i: int, content: str):
+        # A legacy callback cannot access the clipboard. Replace its old row
+        # in place so the next tap is handled entirely by the Telegram client.
+        msg = q.message
+        if content and isinstance(msg, Message) and msg.reply_markup:
+            rows = list(msg.reply_markup.inline_keyboard)
+            for index, row in enumerate(rows):
+                if any(button.callback_data == q.data for button in row):
+                    rows[index : index + 1] = letter_buttons(content)
+                    try:
+                        async with asyncio.timeout(4):
+                            await self.bot.edit_message_reply_markup(
+                                chat_id=self.c.my_chat_id,
+                                message_id=msg.message_id,
+                                reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                            )
+                    except (TelegramAPIError, TimeoutError):
+                        break
+                    return await q.answer(
+                        "Кнопка обновлена. Нажми ещё раз для копирования."
+                    )
+        return await q.answer(
+            f"Открой /card {i} для копирования письма.",
+            show_alert=True,
+        )
+
+    async def letter_updated(self, i: int, version: int, content: str):
+        await self.send(
+            f"Письмо обновлено · v{version} · /card {i}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=letter_buttons(content)),
+        )
 
     async def stats(self, since: float = 0) -> str:
         return await activity(self.db, self.c, since) + "\n" + await self.health()
@@ -555,6 +578,8 @@ class JobRadarBot:
                             digest(self.p.gen.load_profile()),
                         ],
                     )
+                    if ok:
+                        return await self.letter_updated(i, int(revision) + 1, body)
                 return await self.send(
                     "Готово" if ok else "Проверь номер, версию и статус"
                 )

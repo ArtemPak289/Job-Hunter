@@ -10,3 +10,6 @@ HH region and Apple Mail help requests returned 403 from this environment. No ow
 
 ## Azure for Students
 The Azure portal, management endpoint and Microsoft spending-limit documentation returned HTTP 403 through the workspace network on retry. The Azure CLI login and production bot configuration are on the owner side. No subscription access was established here and no resources were provisioned. The public GitHub Actions API did return the expected main push verdict. Template compilation and offline tests cannot confirm the actual offer ID, spending policy, regional capacity, budget availability, VM bootstrap, Blob permissions, bill or delivery of alerts. Run [the checks on the trusted Mac](AZURE.md). Keep the spending limit on. An Azure credit balance alone cannot guarantee a year of free uptime.
+
+## Telegram clipboard and published contacts
+The Bot API reference and current HH OpenAPI endpoint returned HTTP 403 from this workspace, including on retry. Checked the installed aiogram schema, Telegram Bot API source and synthetic HH and Telegram examples. Clipboard access happens inside the Telegram client. Verify a fresh card on the owner's client by copying into an unsent draft. Real recruiter identities and publication permissions cannot be established by text matching.

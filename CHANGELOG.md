@@ -23,3 +23,7 @@
 
 ## Azure for Students
 - Add Mac preflight, deployment and status commands, Bicep, Docker installation, restricted SSH, Blob backups, health alerts and CI-gated updates with rollback. Keep manual applications, disable model requests on Azure and require an enabled student spending limit. See [Azure setup](docs/AZURE.md) before consuming credit.
+
+## Vacancy contacts and clipboard
+- Show published application contacts on Telegram cards and canonical source links above the original description.
+- Copy new letters in one tap. Keep long existing drafts intact with ordered copy buttons and keep /letter as an explicit full-text request.

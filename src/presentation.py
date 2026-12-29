@@ -12,7 +12,10 @@ from aiogram.types import (
 )
 from aiogram.types import InlineKeyboardButton as Button
 
+from src.contacts import contacts
+from src.cover_letter import COPY_LIMIT
 from src.matching import canonical
+from src.models import RawVacancy
 
 SOURCES = {
     "tg": "Telegram",
@@ -102,7 +105,8 @@ HELP = """💼 Поиск вакансий
 /saved — избранное
 
 ✉️ Отклики
-/letter 12 — письмо для копирования
+«Получить письмо» копирует текст без сообщения. Длинное письмо вставляй по частям. После правок копируй новую версию.
+/letter 12 — показать весь текст в чате
 /translate 12 — перевод на русский
 /edit 12 1 Новый текст — заменить версию 1
 /applications — отклики и черновики
@@ -180,13 +184,42 @@ def explanation(m: dict) -> str:
     return "\n".join(lines)
 
 
+def chunks(text: str, limit: int = 4000):
+    """Conservatively count Telegram UTF-16 units, keeping all text."""
+    start = units = 0
+    for index, char in enumerate(text):
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > limit:
+            yield text[start:index]
+            start = index
+            units = 0
+        units += size
+    if start < len(text):
+        yield text[start:]
+
+
+def letter_buttons(letter: str) -> list[list[Button]]:
+    parts = list(chunks(letter, COPY_LIMIT))
+    return [
+        [
+            Button(
+                text="📋 Получить письмо"
+                if len(parts) == 1
+                else f"📋 Копировать часть {i}/{len(parts)}",
+                copy_text=CopyTextButton(text=part),
+            )
+        ]
+        for i, part in enumerate(parts, 1)
+    ]
+
+
 def source_buttons(urls) -> list[Button]:
     links: dict[str, str] = {}
     for url in urls:
         key = canonical(url)
         if key:
             name = (
-                "Telegram"
+                "Пост в Telegram"
                 if key.startswith("https://t.me/")
                 else "LinkedIn"
                 if key.startswith("https://www.linkedin.com/")
@@ -196,6 +229,16 @@ def source_buttons(urls) -> list[Button]:
                 name, url.partition("?")[0].partition("#")[0] if name == "HH" else key
             )
     return [Button(text="↗ " + name, url=link) for name, link in links.items()]
+
+
+def description(raw: RawVacancy, urls) -> str:
+    # Keep the original text plain even when a listing contains HTML-like tags.
+    lines = [f"{button.text} · {button.url}" for button in source_buttons(urls)]
+    recipients = contacts(raw)
+    if recipients:
+        lines.append("📨 Для отклика · " + " · ".join(recipients))
+    body = raw.raw_text or raw.title or "Описание не указано"
+    return "\n".join(lines) + "\n\n" + body if lines else body
 
 
 def build_vacancy_keyboard(
@@ -223,12 +266,8 @@ def build_vacancy_keyboard(
         description.append(action("translate", "🇷🇺 Перевод"))
     rows.append(description)
     if revision:
-        copy = [action("review", "✉️ Получить письмо")]
-        if letter and len(letter.encode("utf-16-le")) <= 512:
-            copy.append(
-                Button(text="📋 Копировать", copy_text=CopyTextButton(text=letter))
-            )
-        rows.append(copy)
+        if letter:
+            rows.extend(letter_buttons(letter))
         if editable:
             rows.extend(
                 [
@@ -289,8 +328,17 @@ def card(v, raw, m, row, zone: str, translation: str | None, linked: bool) -> st
             "📢 " + field(source, 84),
         ]
     )
-    if not linked:
-        lines.append("Ссылка недоступна · см. описание")
+    recipients = contacts(raw)
+    if recipients:
+        routes = [
+            f'<a href="https://t.me/{value[1:]}">{value}</a>'
+            if value.startswith("@")
+            else escape(value)
+            for value in recipients
+        ]
+        lines.append("📨 <b>Для отклика</b> · " + " · ".join(routes))
+    elif not linked:
+        lines.append("Контакт и ссылка не найдены · см. описание")
     if m:
         category = {
             "Excellent": "Отличное",
@@ -324,6 +372,10 @@ def card(v, raw, m, row, zone: str, translation: str | None, linked: bool) -> st
             f"\n✉️ <b>Сопроводительное письмо</b> · {field(kind)} · v{row['revision']}"
         )
         lines.append("<blockquote>" + field(row["content"], 480) + "</blockquote>")
+        if len(row["content"].encode("utf-16-le")) > COPY_LIMIT * 2:
+            lines.append(
+                "Вставляй части по очереди. Полный текст в чате — /letter " + str(v.id)
+            )
     stage = row["stage"] or row["status"] or v.status
     lines.append("📌 " + field(STAGES.get(stage, "Просмотр")))
     return "\n".join(lines)

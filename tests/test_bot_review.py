@@ -107,8 +107,12 @@ async def test_owner_edit_skip_and_stale_card(pipe, bot):
     q.answer.assert_awaited_once_with("Карточка устарела")
     await bot.action(action("save", 2))
     assert (await pipe.db.get_vacancy(1)).status == "saved"
-    await bot.action(action("review", 2))
-    bot.send.assert_awaited_with("New text")
+    bot.send.reset_mock()
+    legacy = action("review", 2)
+    await bot.action(legacy)
+    bot.send.assert_not_awaited()
+    assert "/card 1" in legacy.answer.call_args.args[0]
+    assert legacy.answer.call_args.kwargs["show_alert"]
     await bot.action(action("skip", 2))
     assert (await pipe.db.get_vacancy(1)).status == "skipped"
 
@@ -243,7 +247,12 @@ async def test_card_translation_delivery_and_source_buttons(pipe, bot):
     await bot.command(message("/translate 1"))
     bot.translator.tg.translate_post.assert_awaited_once()
     await bot.action(action("description"))
-    bot.send.assert_awaited_with(body)
+    header, original = bot.send.call_args.args[0].split("\n\n", 1)
+    assert original == body
+    assert "https://t.me/jobs/45" in header
+    assert "https://hh.uz/vacancy/112" in header
+    assert "https://www.linkedin.com/jobs/view/709" in header
+    assert "malicious" not in header and "?ref" not in header
     await bot.command(message("/letter 1"))
     assert "Здравствуйте!" in bot.send.call_args.args[0]
     await bot.action(action("explain"))
@@ -267,6 +276,9 @@ async def test_alias_link_after_hh_refresh_and_letter_copy(pipe, bot):
         "https://t.me/c/100/42",
     }
     assert [b.copy_text.text for b in buttons(bot) if b.copy_text] == ["Здравствуйте!"]
+    await bot.action(action("description", 2))
+    text = bot.send.call_args.args[0]
+    assert "https://t.me/c/100/42" in text and "https://hh.uz/vacancy/1" in text
     await bot.action(action("submitted", 1))
     assert (await bot.details(1))["status"] == "PENDING_APPROVAL"
     await bot.action(action("skip", 2))
@@ -315,3 +327,145 @@ async def test_linkedin_mail_to_owner_card(pipe, bot):
     ]
     assert "ABC" in bot.send.call_args.args[0]
     assert "Hello" in bot.send.call_args.args[0]
+
+
+async def test_copy_button_has_exact_saved_letter_no_callback(pipe, bot):
+    pipe.send_card = bot.send_vacancy_card
+    v = await pipe.process(vacancy())
+    (btn,) = [b for b in buttons(bot) if "Получить письмо" in b.text]
+    assert btn.model_dump(exclude_none=True) == {
+        "text": "📋 Получить письмо",
+        "copy_text": {"text": v.cover_letter},
+    }
+    assert not any((b.callback_data or "").startswith("review:") for b in buttons(bot))
+    assert len(v.cover_letter.encode("utf-16-le")) <= 512
+    bot.send.assert_awaited_once()
+    await bot.action(action("regenerate"))
+    new = (await bot.details(1))["content"]
+    assert new != v.cover_letter
+    assert [b.copy_text.text for b in buttons(bot)] == [new]
+    assert new not in bot.send.call_args.args[0]
+    await bot.command(message("/edit 1 2 Привет! <Java> & Go\nВторая строка"))
+    assert [b.copy_text.text for b in buttons(bot)] == [
+        "Привет! <Java> & Go\nВторая строка"
+    ]
+    await bot.command(message("/card 1"))
+    assert [b.copy_text.text for b in buttons(bot) if b.copy_text] == [
+        "Привет! <Java> & Go\nВторая строка"
+    ]
+    assert "&lt;Java&gt; &amp;" in bot.send.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    "letter", ["я" * 256, "Я" * 255 + "🙂" + "B" * 256, "Z" * 2500]
+)
+async def test_old_or_owner_letter_preserved(pipe, bot, letter):
+    await pipe.process(vacancy())
+    await bot.command(message("/edit 1 1 " + letter))
+    await bot.command(message("/card 1"))
+    copy = [b for b in buttons(bot) if b.copy_text]
+    assert all(
+        not b.callback_data and 0 < len(b.copy_text.text.encode("utf-16-le")) <= 512
+        for b in copy
+    )
+    assert "".join(b.copy_text.text for b in copy) == letter
+    if len(letter) == 256:
+        assert len(copy) == 1 and "Получить письмо" in copy[0].text
+    else:
+        assert len(copy) > 1 and "часть 1/" in copy[0].text
+        assert "/letter 1" in bot.send.call_args.args[0]
+
+
+async def test_linked_telegram_recipient_and_private_post(pipe, bot):
+    from src.sources.tg_folder import MonitoredChat, TGFolderListener
+
+    pipe.send_card = bot.send_vacancy_card
+    tg = TGFolderListener(pipe.c, pipe.process, pipe.db)
+    prefix = "  💼 Junior Java Developer\nJava, Spring Boot\n📩 Резюме отправлять "
+    original = prefix + "сюда\nДля рекламы @advertising\n<b>not HTML</b>"
+    msg = SimpleNamespace(
+        id=89,
+        date=datetime.now(ZoneInfo("UTC")),
+        raw_text=original,
+        entities=[
+            SimpleNamespace(
+                url="https://t.me/talent_team",
+                offset=len(prefix.encode("utf-16-le")) // 2,
+                length=4,
+            )
+        ],
+    )
+    await tg.consume(MonitoredChat(-100443, "Jobs"), msg, original.strip())
+    card = bot.send.call_args.args[0]
+    assert '<a href="https://t.me/talent_team">@talent_team</a>' in card
+    assert "@advertising" not in card
+    assert any(b.url == "https://t.me/c/443/89" for b in buttons(bot))
+    await bot.action(action("description"))
+    text = bot.send.call_args.args[0]
+    assert text.endswith(original.strip())
+    assert "https://t.me/c/443/89" in text and "@talent_team" in text
+    assert "parse_mode" not in bot.send.call_args.kwargs
+
+
+async def test_old_record_still_shows_original_contacts_without_resending(pipe, bot):
+    pipe.send_card = bot.send_vacancy_card
+    v = vacancy(
+        source="tg",
+        url="https://t.me/devjobs/21",
+        raw_text="Java\nМой стек: Java\nОтклик: @talent_team",
+    )
+    await pipe.process(v)
+    await pipe.db.conn.execute("UPDATE workflow SET raw=json_remove(raw,'$.contacts')")
+    await pipe.process(v)
+    bot.send.assert_awaited_once()
+    await bot.command(message("/card 1"))
+    assert "@talent_team" in bot.send.call_args.args[0]
+    denied = action("description")
+    denied.from_user.id = 9
+    bot.send.reset_mock()
+    await bot.action(denied)
+    denied.answer.assert_awaited_once_with("Нет доступа")
+    bot.send.assert_not_awaited()
+
+
+async def test_legacy_keyboard_upgrades_in_place_only_for_owner_and_current_version(
+    pipe, bot
+):
+    from aiogram.types import Message
+
+    v = await pipe.process(vacancy())
+    bot.bot.edit_message_reply_markup = AsyncMock()
+    q = action("review")
+    q.message = Message.model_validate(
+        {
+            "message_id": 123,
+            "date": 1,
+            "chat": {"id": 10, "type": "private"},
+            "reply_markup": {
+                "inline_keyboard": [
+                    [{"text": "Описание", "callback_data": "description:1:1"}],
+                    [
+                        {"text": "Получить письмо", "callback_data": "review:1:1"},
+                        {"text": "Копировать", "copy_text": {"text": "old"}},
+                    ],
+                ]
+            },
+        }
+    )
+    q.from_user.id = 100
+    await bot.action(q)
+    q.from_user.id = 10
+    q.data = "review:1:2"
+    await bot.action(q)
+    bot.bot.edit_message_reply_markup.assert_not_called()
+    q.data = "review:1:1"
+    await bot.action(q)
+    kwargs = bot.bot.edit_message_reply_markup.call_args.kwargs
+    assert (kwargs["chat_id"], kwargs["message_id"]) == (10, 123)
+    first, second = kwargs["reply_markup"].inline_keyboard
+    assert first[0].callback_data == "description:1:1"
+    assert len(second) == 1 and second[0].copy_text.text == v.cover_letter
+    bot.bot.edit_message_reply_markup.side_effect = TimeoutError
+    await bot.action(q)
+    assert "/card 1" in q.answer.call_args.args[0]
+    bot.send.assert_not_called()
