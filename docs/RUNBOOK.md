@@ -2,7 +2,7 @@
 
 Inspect /sources and /status. HEALTHY means the last poll completed. AUTH_REQUIRED requires checking account permissions or rotating credentials. Wait for RATE_LIMITED to clear. For UNAVAILABLE inspect network access. For DEGRADED check provider contracts and supplied mail layout. DISABLED is expected without configuration. Health checks measure process heartbeat and SQLite integrity separately from source health.
 
-Use /pause while investigating. Discovery can still persist new records. Stop the service for credential changes, migration or restore. A pending notification can repeat after a crash. Submission in UNKNOWN requires checking the original platform. Use /track ID submitted only for confirmed submissions. Leave ambiguous cases locked. A manual handoff does not confirm submission.
+Use /pause while investigating. Discovery can still persist new records. Stop the service for credential changes, migration or restore. A second worker for the same path will fail to acquire the .lock file. The OS releases the advisory lock on process exit. Never delete an active lock file. A pending notification can repeat after a crash. Submission in UNKNOWN requires checking the original platform. Use /track ID submitted only for confirmed submissions. Leave ambiguous cases locked. Only after verifying non-submission use /track ID not_sent to move UNKNOWN to FAILED. This does not retry the request or release a daily slot. Use /history ID for timestamps. A manual handoff does not confirm submission.
 
 ## Backup and restore
 For a native worker, stop it, set DB_PATH to the actual absolute path and use the SQLite backup API. Protect backups like the original.

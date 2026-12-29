@@ -75,6 +75,42 @@ def skills(text: str) -> list[str]:
     ]
 
 
+def verified_skills(profile: str) -> set[str]:
+    """Use explicit stack entries, excluding goals and negative statements."""
+    section = re.search(
+        r"(?ims)^## (?:Технический стек|Technical skills|Skills)\s*$\n(.*?)(?=^## |\Z)",
+        profile,
+    )
+    text = section[1] if section else profile
+    uncertain = re.compile(
+        r"\b(?:no|not|never|without|learning|want|interested|aspiring|plan|не|нет|без|хочу|изучаю|планирую)\b",
+        re.I,
+    )
+    evidence = "\n".join(
+        line for line in text.splitlines() if not uncertain.search(line)
+    )
+    return set(skills(evidence))
+
+
+def _excluded(text: str, c: Settings) -> bool:
+    places = "|".join(re.escape(x) for x in c.candidate_countries)
+    if re.search(
+        rf"\b(?:excluding|except|кроме|not available in|недоступно в) (?:{places})\b"
+        rf"|\b(?:{places})\b (?:are not eligible|not eligible|не рассматриваем)",
+        text,
+        re.I,
+    ):
+        return True
+    return any(
+        re.search(pattern, text, re.I)
+        and not any(a.casefold() in aliases for a in c.candidate_countries)
+        for pattern, aliases in [
+            (r"\b(?:US|USA) only\b", {"usa", "us", "united states"}),
+            (r"\bтолько РФ\b", {"russia", "россия", "рф"}),
+        ]
+    )
+
+
 def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -> dict:
     check = filters.evaluate(
         title=v.title, raw_text=v.raw_text, experience=v.experience
@@ -82,22 +118,23 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
     reject = [] if check.matched else [check.reason]
     warnings = []
     text = v.title + " " + v.raw_text
-    required = set(skills(text) + v.required)
-    known = set(skills(profile))
-    matched = sorted(required & known)
+    preferred = set(v.preferred)
+    required = (set(skills(text)) - preferred) | set(v.required)
+    preferred -= required
+    known = verified_skills(profile)
+    matched = sorted((required | preferred) & known)
+    missing_preferred = sorted(preferred - known)
     missing = sorted(required - known)
     if v.availability in ("closed", "archived", "deleted", "expired"):
         reject.append("closed")
     elif v.availability != "open":
         warnings.append("Check availability")
-    if v.eligible is False or re.search(
-        r"(?:excluding|except|кроме) (?:uzbekistan|узбекистана)|US only|только РФ",
-        text,
-        re.IGNORECASE,
-    ):
+    if v.eligible is False or _excluded(text + " " + (v.location or ""), c):
         reject.append("location excluded")
     elif v.eligible is None:
-        warnings.append("Verify eligibility from Uzbekistan")
+        warnings.append("Verify eligibility from " + c.candidate_countries[0])
+    if v.seniority and filters.is_title_excluded(v.seniority):
+        reject.append("level excluded")
     if v.has_test:
         warnings.append("Screening required")
     if v.published:
@@ -124,20 +161,36 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
         or v.experience == "noExperience"
         else 0.6,
         1
-        if v.eligible or re.search("tashkent|ташкент", v.location or "", re.IGNORECASE)
+        if v.eligible
+        or any(
+            x.casefold() in (v.location or "").casefold() for x in c.candidate_cities
+        )
         else 0.5,
         1
         if re.search("backend|бэкенд|java|golang|spring", v.title, re.IGNORECASE)
         else 0.5,
-        len(matched) / max(1, len(required)),
+        len(matched) / max(1, len(required | preferred)),
     )
     points = [round(a * b) for a, b in zip(c.weights, factors)]
     score = 0 if reject else sum(points)
     if not profile and not reject:
         warnings.append("Profile missing. Review manually")
         score = 0
+    components = dict(
+        zip(("Stack", "Level", "Location", "Backend", "Skills"), points, strict=True)
+    )
+    reasons = [
+        f"{name} {value}/{weight}"
+        for (name, value), weight in zip(components.items(), c.weights, strict=True)
+    ]
+    if missing:
+        reasons.append("Missing " + ", ".join(missing))
+    if missing_preferred:
+        reasons.append("Optional gaps " + ", ".join(missing_preferred))
     return dict(
-        version=1,
+        version=2,
+        components=components,
+        missing_preferred=missing_preferred,
         score=score,
         category="Excellent"
         if score >= 90
@@ -150,8 +203,5 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
         missing=missing,
         reject=reject,
         warnings=warnings,
-        explanation="Stack, level, location, backend, skills "
-        + str(points)
-        + " "
-        + ", ".join(reject),
+        explanation=" • ".join(reasons + reject + warnings),
     )

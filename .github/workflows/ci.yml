@@ -16,7 +16,8 @@ jobs:
       - run: uv run --locked ruff check src tests scripts
       - run: uv run --locked ruff format --check src tests scripts
       - run: uv run --locked mypy src
-      - run: uv run --locked pytest -q --cov=src.applications --cov=src.pipeline --cov=src.matching --cov-fail-under=80
+      - run: uv run --locked pytest -q -W error::DeprecationWarning --cov=src --cov-fail-under=80
+      - run: uv run --locked coverage report --include="src/applications.py,src/matching.py,src/pipeline.py" --fail-under=80
       - run: uv run --locked bash scripts/smoke.sh
       - run: docker compose config -q && docker compose up --build -d --wait --wait-timeout 90
       - run: docker compose stop

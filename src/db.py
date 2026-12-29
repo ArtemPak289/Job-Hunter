@@ -82,7 +82,7 @@ class Database:
         await conn.execute("PRAGMA foreign_keys=ON")
         try:
             version = list(await conn.execute_fetchall("PRAGMA user_version"))[0][0]
-            if version > 2:
+            if version > 3:
                 raise RuntimeError("Unsupported schema")
             if version == 0:
                 await conn.executescript(_SCHEMA_SQL)
@@ -102,6 +102,10 @@ class Database:
                     )
                 await conn.execute("PRAGMA user_version=2")
                 await conn.execute("COMMIT")
+            if version < 3:
+                await conn.executescript(
+                    Path(__file__).with_name("migration_3.sql").read_text()
+                )
         except BaseException:
             await conn.close()
             raise
@@ -256,8 +260,9 @@ class Database:
 
     async def update_cover_letter(self, vacancy_id: int, cover_letter: str) -> bool:
         cursor = await self.conn.execute(
-            "UPDATE vacancies SET cover_letter = ? WHERE id = ?",
-            (cover_letter, vacancy_id),
+            """UPDATE vacancies SET cover_letter=? WHERE id=?
+            AND NOT EXISTS(SELECT 1 FROM workflow WHERE id=?)""",
+            (cover_letter, vacancy_id, vacancy_id),
         )
         await self.conn.commit()
         return cursor.rowcount > 0
@@ -333,3 +338,16 @@ class Database:
     async def value(self, key: str, default: str = "") -> str:
         row = await self.one("SELECT value FROM state WHERE name=?", key)
         return row[0] if row else default
+
+    async def close_listing(self, external_id: str, state: str) -> None:
+        """Archive a known HH identity, including reposts first seen in Telegram."""
+        await self.conn.execute(
+            """UPDATE workflow SET
+          raw=json_set(raw,'$.availability',?,'$.verified',strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+          evaluation=json_set(coalesce(evaluation,'{}'),'$.score',0,'$.category','Low',
+              '$.reject',json_array(?),'$.explanation',?),
+          phase='filtered',generation=generation+1,delivery='idle'
+          WHERE canonical=? OR id IN
+             (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
+            (state, state, state, f"https://hh.ru/vacancy/{external_id}", external_id),
+        )

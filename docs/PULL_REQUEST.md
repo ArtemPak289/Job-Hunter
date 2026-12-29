@@ -1,15 +1,15 @@
-# Job Hunter v1 release candidate — durable discovery and owner-reviewed applications
+# Job Hunter v1 follow-up — application safety, source recovery and full-package checks
 
-Base `main` · head `work`
+Follow-up to #1, which merged during the audit at e6030a7. Base `main`, head `feature/job-hunter-v1`.
 
-## Scope
-- Preserve legacy SQLite history, deduplicate across sources, rank against the configurable profile and retry notifications independently.
-- Switch HH to API-only discovery. Add local Job Alerts import and read-only Telegram checkpoints and edits.
-- Add evidence-constrained bilingual drafts, revision approval, private bot commands, manual application tracking, digest and CSV.
-- Add a locked environment, offline smoke, CI, private persistent volume, health check and operations guides.
+## What changed
+- Guarded application approvals, daily reservations, profile changes and letter revisions. Closed listings and completed handoffs cannot deliver stale drafts. UNKNOWN remains locked until explicit reconciliation.
+- Moved source intake ahead of bounded processing. Preserved Telegram gaps, refreshed HH IDs before approval and improved local alert parsing.
+- Improved skill evidence, geographic checks, model usage accounting, private bot actions, Unicode delivery, history and daily reports.
+- Added a single-worker lock, shutdown health checks and two CI coverage gates.
 
-## Validation
-97 tests passed. Core statement coverage 91.47%. Ruff and mypy passed. Linux worker startup, synthetic import, restart, Compose build, schema upgrade, health and graceful shutdown verified. Hosted CI and account-backed checks await external access.
+## Verification
+157 local tests passed, zero failed or skipped. Statement coverage was 87.27% across src and 90% across applications, pipeline and matching combined. Ruff, mypy, synthetic mail import, restart and non-root Linux Compose checks passed. The existing Compose database upgraded to v3 and passed foreign key checks.
 
-## Review and rollout
-Review src/schema.sql, src/applications.py, src/pipeline.py and bot identity checks first. Back up before upgrade. Use docs/DEPLOYMENT.md to seed a reviewed profile and docs/INTEGRATIONS.md for optional accounts. Browser automation and HTML fallback after denial were intentionally retired. Keep one worker per database. No real submission adapter is wired. See docs/RELEASE_READINESS.md for operational limitations and docs/RUNBOOK.md for rollback.
+## Rollout
+Stop the old worker and back up the database before upgrading. Review [the audit](docs/AUDIT.md), [release evidence](docs/RELEASE_READINESS.md) and [runbook](docs/RUNBOOK.md). Keep one instance per database. Live permissions, provider billing and native macOS remain unverified. All real applications remain manual. No application or recruiter message was sent.

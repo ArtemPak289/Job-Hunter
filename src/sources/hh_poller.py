@@ -4,7 +4,9 @@ import asyncio
 import html
 import json
 import logging
+import random
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +17,7 @@ from bs4 import BeautifulSoup
 from src.config import Settings
 from src.db import Database
 from src.filters import VacancyFilter
+from src.matching import canonical
 from src.models import RawVacancy
 
 logger = logging.getLogger(__name__)
@@ -299,6 +302,9 @@ class HHPoller:
         api_client=None,
     ):
         self.c = settings
+        self._requests = asyncio.Lock()
+        self._retry_at = 0.0
+        self._last_denial: httpx.HTTPStatusError | None = None
         self.db = db
         self.emit = on_vacancy
         self.experience = vacancy_filter.allowed_hh_experience
@@ -312,25 +318,133 @@ class HHPoller:
     async def close(self):
         await self.client.aclose()
 
-    async def get(self, path, params=None):
-        import random
+    async def get(self, path: str, params: dict | None = None) -> dict:
+        # The background poll and user-initiated refresh share one cooldown.
+        async with self._requests:
+            if self._retry_at > time.monotonic() and self._last_denial:
+                raise self._last_denial
+            for attempt in range(3):
+                try:
+                    await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
+                    r = await self.client.get(path, params=params)
+                    r.raise_for_status()
+                    payload = r.json()
+                    if not isinstance(payload, dict):
+                        raise ValueError("Unexpected HH response")
+                    return payload
+                except httpx.HTTPStatusError as e:
+                    code = e.response.status_code
+                    if code in (401, 403, 429):
+                        retry = e.response.headers.get("retry-after", "")
+                        delay = (
+                            int(retry) if retry.isdecimal() and len(retry) < 10 else 60
+                        )
+                        self._last_denial = e
+                        self._retry_at = time.monotonic() + max(1, delay)
+                    if code < 500 or attempt == 2:
+                        raise
+                except httpx.TransportError:
+                    if attempt == 2:
+                        raise
+                await asyncio.sleep(2**attempt + random.random())
+        raise RuntimeError("HH request exhausted")
 
-        for attempt in range(3):
-            try:
-                r = await self.client.get(path, params=params)
-                r.raise_for_status()
-                return r.json()
-            except httpx.HTTPStatusError as e:
-                if e.response.status_code < 500 or attempt == 2:
-                    raise
-            except httpx.TransportError:
-                if attempt == 2:
-                    raise
-            await asyncio.sleep(2**attempt + random.random())
+    @staticmethod
+    def normalize(key: str, d: dict) -> RawVacancy:
+        if (
+            str(d.get("id")) != key
+            or not isinstance(d.get("name"), str)
+            or not d["name"].strip()
+        ):
+            raise ValueError("Unexpected HH vacancy")
+        salary = d.get("salary") or {}
+        skills = [
+            s["name"]
+            for s in d.get("key_skills") or []
+            if isinstance(s, dict) and isinstance(s.get("name"), str)
+        ]
+        archived = d.get("archived")
+        state = (
+            "archived"
+            if archived is True
+            else "open"
+            if archived is False
+            else "unknown"
+        )
+        direct = f"https://hh.ru/vacancy/{key}"
+        link = d.get("alternate_url")
+        if not isinstance(link, str) or canonical(link) != direct:
+            link = direct
+        formats = [
+            x["name"]
+            for x in d.get("work_format") or []
+            if isinstance(x, dict) and x.get("name")
+        ]
+        return RawVacancy(
+            "hh",
+            key,
+            d["name"],
+            (d.get("employer") or {}).get("name") or "",
+            format_salary(salary),
+            link,
+            _combine_description_and_skills(
+                html_to_text(d.get("description") or ""), skills
+            ),
+            bool(d.get("has_test") or d.get("test") or d.get("questionnaire")),
+            experience=(d.get("experience") or {}).get("id"),
+            location=(d.get("area") or {}).get("name"),
+            published=d.get("published_at"),
+            verified=datetime.now(UTC).isoformat(),
+            availability=state,
+            required=skills,
+            work_format=", ".join(formats) or (d.get("schedule") or {}).get("name"),
+            employment=(d.get("employment") or {}).get("name"),
+            salary_min=salary.get("from"),
+            salary_max=salary.get("to"),
+            currency=salary.get("currency"),
+        )
+
+    async def _observe(self, key: str) -> tuple[bool, bool]:
+        """Return current availability and whether ingestion yielded a record."""
+        try:
+            v = self.normalize(key, await self.get("/vacancies/" + key))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (404, 410):
+                raise
+            state = "deleted" if exc.response.status_code == 410 else "unavailable"
+            v = None
+        else:
+            assert v is not None
+            state = v.availability
+        if state in {"unavailable", "deleted", "archived"}:
+            await self.db.close_listing(key, state)
+            return False, False
+        assert v is not None
+        return state == "open", bool(await self.emit(v))
+
+    async def refresh(self, i: int) -> bool:
+        """Recheck the exact job before the owner acts, including TG links to HH."""
+        row = await self.db.one(
+            """SELECT canonical,phase,generation FROM workflow WHERE id=?""", i
+        )
+        if not row or row["phase"] != "done":
+            return False
+        match = re.fullmatch(r"https://hh\.ru/vacancy/([0-9]+)", row["canonical"] or "")
+        if not match:
+            return True
+        available, _ = await self._observe(match[1])
+        return available and bool(
+            await self.db.one(
+                "SELECT 1 FROM workflow WHERE id=? AND generation=? AND phase='done'",
+                i,
+                row["generation"],
+            )
+        )
 
     async def poll_once(self) -> int:
         seen = set()
         count = 0
+        invalid = 0
         for scope in ({"area": self.c.hh_area_id}, {"schedule": "remote"}):
             for experience in sorted(self.experience) or [""]:
                 for page in range(self.c.hh_pages):
@@ -344,70 +458,26 @@ class HHPoller:
                     if experience:
                         params["experience"] = experience
                     data = await self.get("/vacancies", params)
+                    if not isinstance(data.get("items"), list) or not isinstance(
+                        data.get("pages"), int
+                    ):
+                        raise ValueError("Unexpected HH results")
                     for item in data["items"]:
-                        key = str(item["id"])
-                        if not key.isdecimal() or key in seen:
+                        key = str(item.get("id", "")) if isinstance(item, dict) else ""
+                        if not re.fullmatch("[0-9]+", key):
+                            invalid += 1
+                            continue
+                        if key in seen:
                             continue
                         seen.add(key)
-                        await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
                         try:
-                            d = await self.get("/vacancies/" + key)
-                        except httpx.HTTPStatusError as e:
-                            if e.response.status_code not in (404, 410):
-                                raise
-                            d = dict(item, archived=True)
-                        if str(d["id"]) != key:
-                            raise ValueError("Unexpected vacancy")
-                        salary = d.get("salary") or {}
-                        skills = [x["name"] for x in d.get("key_skills") or []]
-                        state = (
-                            "archived"
-                            if d.get("archived")
-                            else "open"
-                            if d.get("archived") is False
-                            else "unknown"
-                        )
-                        if state == "archived":
-                            await self.db.conn.execute(
-                                """UPDATE workflow SET raw=json_set(raw,'$.availability','archived'),
-                            delivery='idle',phase='filtered' WHERE id IN (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
-                                (key,),
-                            )
-                        elif await self.db.vacancy_exists(
-                            "hh", key, include_send_failed=True
-                        ):
-                            await self.db.conn.execute(
-                                """UPDATE workflow SET raw=json_set(raw,'$.verified',?,'$.availability',?)
-                            WHERE id IN (SELECT id FROM aliases WHERE source='hh' AND external=?)""",
-                                (datetime.now(UTC).isoformat(), state, key),
-                            )
+                            _, accepted = await self._observe(key)
+                        except (ValueError, TypeError, AttributeError, KeyError):
+                            invalid += 1
                             continue
-                        v = RawVacancy(
-                            "hh",
-                            key,
-                            d["name"],
-                            (d.get("employer") or {}).get("name", ""),
-                            format_salary(salary),
-                            d.get("alternate_url") or f"https://hh.ru/vacancy/{key}",
-                            _combine_description_and_skills(
-                                html_to_text(d.get("description") or ""), skills
-                            ),
-                            bool(d.get("has_test") or d.get("test")),
-                            experience=(d.get("experience") or {}).get("id"),
-                            location=(d.get("area") or {}).get("name"),
-                            published=d.get("published_at"),
-                            verified=datetime.now(UTC).isoformat(),
-                            availability=state,
-                            required=skills,
-                            work_format=(d.get("schedule") or {}).get("name"),
-                            employment=(d.get("employment") or {}).get("name"),
-                            salary_min=salary.get("from"),
-                            salary_max=salary.get("to"),
-                            currency=salary.get("currency"),
-                        )
-                        if await self.emit(v):
-                            count += 1
-                    await asyncio.sleep(_REQUEST_THROTTLE_SECONDS)
+                        count += accepted
                     if page + 1 >= data["pages"]:
                         break
+        if invalid:
+            raise ValueError("Some HH items were invalid")
         return count

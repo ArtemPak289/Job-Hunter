@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased review fixes
+- Upgrade v2 to v3 with generation checks, alias provenance and revocation of stale approvals. Back up before upgrading.
+- Recheck availability and age at handoff, respect provider rate limits, and page forward across Telegram outages.
+- Improve profile evidence, control model request costs, add owner history, and report daily events independently of discovery time.
+- Enforce one active worker per database and check coverage across the entire source package.
+
 ## 1.0.0rc1
 - Added SQLite schema v2, durable processing and delivery, source aliases, ranking, revision history, manual approvals and tracking.
 - Added local LinkedIn mail import, Telegram backfill and edits, and API-only HH discovery.

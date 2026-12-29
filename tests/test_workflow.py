@@ -273,7 +273,7 @@ async def test_legacy_retry(tmp_path):
     async with Database(path) as db:
         assert (await db.one("SELECT delivery FROM workflow"))[0] == "pending"
         assert (await db.one("SELECT content FROM letters"))[0] == "my draft"
-        assert (await db.one("PRAGMA user_version"))[0] == 2
+        assert (await db.one("PRAGMA user_version"))[0] == 3
 
 
 async def test_edit_and_archive(p):

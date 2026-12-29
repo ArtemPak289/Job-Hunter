@@ -1,8 +1,9 @@
-*
-!src/
-!src/**/*.py
+**
+!src/*.py
+!src/sources/*.py
+!src/appliers/*.py
 !src/schema.sql
+!src/migration_3.sql
 !filters.yaml
 !requirements.txt
-**/__pycache__/
 !scripts/auth_tg.py

@@ -9,6 +9,7 @@ incoming messages (`events.NewMessage(incoming=True)`).
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -29,6 +30,7 @@ from telethon.tl.types import (
 )
 
 from src.config import Settings
+from src.matching import canonical
 from src.models import RawVacancy, VacancySource
 
 logger = logging.getLogger(__name__)
@@ -197,6 +199,23 @@ def extract_tg_title(raw_text: str, max_len: int = 120) -> str:
     return "Вакансия из Telegram"
 
 
+def parse_salary(label: str | None) -> tuple[int | None, int | None, str | None]:
+    """Extract explicit ranges only. Leave ambiguous rates and shorthand intact."""
+    m = re.fullmatch(
+        r"(?:(from|от|до|up to)\s+)?([0-9][0-9 ]*)(?:[-–—]\s*([0-9][0-9 ]*))?\s*(USD|UZS|RUB|EUR)",
+        label or "",
+        re.I,
+    )
+    if not m:
+        return None, None, None
+    low = int(m[2].replace(" ", ""))
+    high = int(m[3].replace(" ", "")) if m[3] else None
+    qualifier = (m[1] or "").lower()
+    if qualifier in ("до", "up to"):
+        return None, low, m[4].upper()
+    return low, high if high or qualifier else low, m[4].upper()
+
+
 class TGFolderListener:
     """Strictly read-only listener for a configured Telegram folder."""
 
@@ -250,8 +269,6 @@ class TGFolderListener:
             return
 
         self.authorized = True
-        await self.sync_folder()
-
         if not self._handler_registered:
             client.add_event_handler(
                 self._handle_new_message,
@@ -261,6 +278,7 @@ class TGFolderListener:
                 self._handle_new_message, events.MessageEdited(incoming=True)
             )
             self._handler_registered = True
+        await self.sync_folder()
 
         logger.info(
             "Telethon read-only listener active for folder %r (%d chat(s)).",
@@ -297,6 +315,8 @@ class TGFolderListener:
             return
 
         message = event.message
+        if getattr(message, "out", False):
+            return
         raw_text = (getattr(message, "raw_text", None) or "").strip()
         if not raw_text:
             return
@@ -304,7 +324,9 @@ class TGFolderListener:
         await self.consume(chat, message, raw_text)
 
     async def poll_once(self):
-        if not self._client or not self._client.is_connected():
+        if not self._client or not self._client.is_connected() or not self.authorized:
+            if self._client:
+                await self.stop()
             self._handler_registered = False
             await self.start()
         if self._client is None or not self.authorized:
@@ -313,23 +335,52 @@ class TGFolderListener:
             await self.sync_folder()
             if not self.monitored_chats:
                 raise LookupError("Empty folder")
-        if self.settings.tg_backfill:
-            for chat in self.monitored_chats:
-                checkpoint = int(await self.db.value(f"tg:{chat.chat_id}", "0"))
-                messages = await self._client.get_messages(
-                    chat.chat_id, limit=self.settings.tg_backfill, min_id=checkpoint
-                )
-                for msg in reversed(messages):
-                    if msg.raw_text and not msg.out:
-                        await self.consume(chat, msg, msg.raw_text.strip())
-                    await self.db.put(f"tg:{chat.chat_id}", str(msg.id))
+        if not self.settings.tg_backfill:
+            return
+        failed = False
+        for chat in self.monitored_chats:
+            checkpoint = int(await self.db.value(f"tg:{chat.chat_id}", "0"))
+            try:
+                # Start with a bounded recent window. After that, always page
+                # forward from the checkpoint so a burst cannot skip messages.
+                async with asyncio.timeout(self.settings.request_timeout):
+                    messages = await self._client.get_messages(
+                        chat.chat_id,
+                        limit=self.settings.tg_backfill,
+                        min_id=checkpoint,
+                        reverse=checkpoint > 0,
+                    )
+            except (ValueError, PermissionError, TimeoutError):
+                failed = True
+                continue
+            for msg in sorted(messages, key=lambda m: m.id):
+                if msg.id <= checkpoint:
+                    continue
+                if msg.raw_text and not msg.out:
+                    await self.consume(chat, msg, msg.raw_text.strip())
+                await self.db.put(f"tg:{chat.chat_id}", str(msg.id))
+        if failed:
+            raise LookupError("Some Telegram chats are unavailable")
 
     async def consume(self, chat, message, raw_text):
         def field(pattern):
             m = re.search(r"(?im)^(?:" + pattern + r")\s*[:–-]\s*(.+)$", raw_text)
             return m[1].strip() if m else None
 
-        link = re.search(r"https://[\w.-]+/(?:vacancy|jobs/view)/\d+", raw_text)
+        urls = re.findall(r"https://[^\s<>]+", raw_text)
+        urls.extend(
+            e.url
+            for e in (getattr(message, "entities", None) or [])
+            if getattr(e, "url", None)
+        )
+        jobs: dict[str, str] = {}
+        for url in urls:
+            clean = url.rstrip(".,);").partition("?")[0].partition("#")[0]
+            key = canonical(clean)
+            if key and not key.startswith("https://t.me/"):
+                jobs.setdefault(key, clean)
+        salary = field("salary|зарплата|вилка")
+        lower, upper, currency = parse_salary(salary)
         title = extract_tg_title(raw_text)
         url = build_tg_message_url(chat, int(message.id))
         external_id = f"{chat.chat_id}:{message.id}"
@@ -340,12 +391,23 @@ class TGFolderListener:
             title=title,
             company=field("company|компания") or "",
             location=field("location|город|локация"),
-            application_url=link[0] if link else None,
+            application_url=next(iter(jobs.values())) if len(jobs) == 1 else None,
+            salary_min=lower,
+            salary_max=upper,
+            currency=currency,
+            work_format=field("format|формат|work format"),
+            seniority=field("level|уровень|грейд"),
             published=message.date.isoformat(),
-            salary=field("salary|зарплата|вилка"),
+            salary=salary,
             url=url,
             raw_text=raw_text,
-            has_test=False,
+            has_test=bool(
+                re.search(
+                    "тестовое задание|screening questionnaire|coding test",
+                    raw_text,
+                    re.I,
+                )
+            ),
             source_name=chat.display_name,
         )
         await self.on_vacancy(vacancy)
@@ -360,3 +422,7 @@ class TGFolderListener:
             except Exception as exc:
                 logger.warning("Error while disconnecting Telethon: %s", exc)
         self.connected = False
+        self._client = None
+        self.authorized = False
+        self._handler_registered = False
+        self._monitored_chats.clear()
