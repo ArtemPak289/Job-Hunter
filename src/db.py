@@ -71,12 +71,21 @@ class Database:
             return
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        conn = await aiosqlite.connect(self.path)
+        conn = await aiosqlite.connect(self.path,isolation_level=None)
         conn.row_factory = aiosqlite.Row
         if self.path != ":memory:":
             await conn.execute("PRAGMA journal_mode=WAL;")
             await conn.execute("PRAGMA busy_timeout=5000;")
-        await conn.executescript(_SCHEMA_SQL)
+        await conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            await conn.executescript(_SCHEMA_SQL)
+            version=(await conn.execute_fetchall("PRAGMA user_version"))[0][0]
+            if version>1: raise RuntimeError("Unsupported schema")
+            if version==0:
+                await conn.executescript(Path(__file__).with_name("schema.sql").read_text())
+        except BaseException:
+            await conn.close()
+            raise
         await conn.commit()
         self._conn = conn
 
@@ -242,3 +251,18 @@ class Database:
                 if src in stats:
                     stats[src] = int(row["cnt"])
         return stats
+
+    async def rows(self,sql:str,*args:object)->list[aiosqlite.Row]:
+        async with self.conn.execute(sql,args) as cur:
+            return list(await cur.fetchall())
+
+    async def one(self,sql:str,*args:object):
+        rows=await self.rows(sql,*args)
+        return rows[0] if rows else None
+
+    async def put(self,key:str,value:str):
+        await self.conn.execute("INSERT OR REPLACE INTO state VALUES(?,?)",(key,value))
+
+    async def value(self,key:str,default:str="")->str:
+        row=await self.one("SELECT value FROM state WHERE name=?",key)
+        return row[0] if row else default
