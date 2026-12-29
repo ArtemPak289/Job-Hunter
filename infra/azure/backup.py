@@ -5,10 +5,12 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 from email.utils import formatdate
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 DB = Path("/srv/job-hunter/data/job_radar.db")
@@ -74,7 +76,16 @@ def daily() -> None:
     snapshot(DB, path)
     for old in sorted(DEST.glob("????-??-??.db"))[:-3]:
         old.unlink()
-    upload(path, Path("/etc/job-hunter/account").read_text().strip())
+    account = Path("/etc/job-hunter/account").read_text().strip()
+    # The container role assignment may still be propagating at first boot.
+    for attempt in range(4):
+        try:
+            upload(path, account)
+            return
+        except HTTPError as exc:
+            if exc.code != 403 or attempt == 3:
+                raise
+            time.sleep(20 * (attempt + 1))
 
 
 if __name__ == "__main__":

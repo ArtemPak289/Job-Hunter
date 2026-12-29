@@ -80,8 +80,9 @@ case "$1" in
         ;;
     auth)
         select_release "$(cat candidate)"
-        if [[ ! -s /srv/job-hunter/data/tg_userbot.session ]]; then
+        if [[ ! -f reader-authorized || ! -s /srv/job-hunter/data/tg_userbot.session ]]; then
             compose run --no-deps --rm hunter python -m scripts.auth_tg
+            touch reader-authorized
         fi
         ;;
     start)
@@ -103,12 +104,22 @@ case "$1" in
                     compose exec -T hunter python -m src.health
                 fi
                 ;;
-            backup) python3 backup.py ;;
+            backup)
+                compose exec -T hunter python -m src.health
+                python3 backup.py
+                date -u +%FT%TZ >last-backup
+                ;;
             notify) notify "Ошибка задачи $2. Проверь журнал службы." ;;
             status)
                 compose ps
                 compose exec -T hunter python -m src.health
-                systemctl list-timers 'job-hunter-*'
+                systemctl list-timers 'job-hunter-*' --no-pager
+                if [[ -e hold ]]; then echo 'Updates paused after rollback'; fi
+                if [[ -f last-backup ]]; then
+                    echo "Last confirmed Blob backup $(cat last-backup)"
+                else
+                    echo 'No confirmed Blob backup yet'
+                fi
                 ;;
         esac
         ;;
