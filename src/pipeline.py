@@ -1,130 +1,81 @@
-from __future__ import annotations
-
-import logging
-from collections.abc import Awaitable, Callable
-from typing import Any
-
-from src.cover_letter import CoverLetterGenerator
-from src.db import Database
-from src.filters import VacancyFilter
-from src.models import RawVacancy, VacancyRecord, VacancyStatus
-
-logger = logging.getLogger(__name__)
-
-CardSender = Callable[[VacancyRecord, str], Awaitable[Any]]
-
+import asyncio,json,time,random,logging
+from dataclasses import asdict
+from src.applications import Applications
+from src.config import Settings
+from src.models import RawVacancy
+from src.matching import canonical,evaluate,fingerprint
 
 class VacancyPipeline:
-    """Coordinates deduplication -> filtering -> cover letter -> DB -> bot notification."""
+    def __init__(self,*,db,vacancy_filter,cover_letter_gen,send_card=None,settings=None):
+        self.db=db
+        self.filters=vacancy_filter
+        self.gen=cover_letter_gen
+        self.send_card=send_card
+        self.c=settings or Settings(_env_file=None)
+        self.apps=Applications(db,self.c)
+        self.slots=asyncio.Semaphore(3)
 
-    def __init__(
-        self,
-        *,
-        db: Database,
-        vacancy_filter: VacancyFilter,
-        cover_letter_gen: CoverLetterGenerator,
-        send_card: CardSender | None = None,
-    ) -> None:
-        self.db = db
-        self.vacancy_filter = vacancy_filter
-        self.cover_letter_gen = cover_letter_gen
-        self.send_card = send_card
+    async def recover(self):
+        await self.db.conn.executescript("""
+        UPDATE workflow SET phase='pending' WHERE phase='working';
+        UPDATE workflow SET delivery='pending' WHERE delivery='sending';
+        UPDATE applications SET status='UNKNOWN',error='interrupted' WHERE status='SUBMITTING';
+        """)
 
-    async def process(self, raw: RawVacancy) -> VacancyRecord | None:
-        # 1. Deduplicate before expensive LLM call (allow retrying send_failed)
-        existing = await self.db.get_vacancy_by_external_id(raw.source, raw.external_id)
-        if existing is not None:
-            if existing.status != VacancyStatus.SEND_FAILED:
-                logger.debug("Skipping duplicate vacancy %s:%s", raw.source, raw.external_id)
-                return None
-            logger.info(
-                "Retrying delivery for previously failed vacancy id=%d (%s:%s)",
-                existing.id,
-                raw.source,
-                raw.external_id,
-            )
-            record = existing
-            if not record.cover_letter.strip():
-                cover_letter = await self.cover_letter_gen.generate(
-                    title=raw.title,
-                    company=raw.company,
-                    raw_text=raw.raw_text,
-                )
-                await self.db.update_cover_letter(record.id, cover_letter)
-                record = await self.db.get_vacancy(record.id) or record
-        else:
-            # 2. Filter against profile rules
-            result = self.vacancy_filter.evaluate(
-                title=raw.title,
-                raw_text=raw.raw_text,
-                experience=raw.experience,
-            )
-            if not result.matched:
-                logger.debug(
-                    "Filtered out %s:%s (%r) — %s",
-                    raw.source,
-                    raw.external_id,
-                    raw.title,
-                    result.reason,
-                )
-                return None
+    async def process(self,raw:RawVacancy):
+        url=canonical(raw.application_url) or canonical(raw.url)
+        data=json.dumps(asdict(raw))
+        await self.db.conn.execute("INSERT INTO intake VALUES(?,?,?)",(data,url,fingerprint(raw)))
+        row=await self.db.one("SELECT id FROM aliases WHERE source=? AND external=?",str(raw.source),raw.external_id)
+        if not row:return None
+        i=row[0]
+        if raw.source=="tg":
+            await self.db.conn.execute("""UPDATE workflow SET raw=?,phase='pending',attempts=0,due=0,delivery='idle'
+            WHERE id=? AND raw!=? AND raw->>'source'='tg' AND raw->>'external_id'=? AND phase!='working'
+            AND NOT EXISTS(SELECT 1 FROM applications WHERE id=? AND status NOT IN ('PENDING_APPROVAL','APPROVED'))""",(data,i,data,raw.external_id,i))
+        return await self.work(i,True)
 
-            logger.info(
-                "Matched vacancy %s:%s %r (keywords: %s)",
-                raw.source,
-                raw.external_id,
-                raw.title,
-                ", ".join(result.matched_keywords),
-            )
+    async def drain(self):
+        rows=await self.db.rows("""SELECT id FROM workflow WHERE (phase='pending' AND due<=unixepoch())
+        OR (delivery='pending' AND retry<=unixepoch() AND ?) ORDER BY id LIMIT 25""",self.send_card is not None)
+        for row in rows:await self.work(row[0])
 
-            # 3. Generate cover letter
-            cover_letter = await self.cover_letter_gen.generate(
-                title=raw.title,
-                company=raw.company,
-                raw_text=raw.raw_text,
-            )
-
-            # 4. Persist in SQLite (race-safe INSERT OR IGNORE)
-            created = await self.db.add_vacancy(
-                source=raw.source,
-                external_id=raw.external_id,
-                title=raw.title,
-                company=raw.company,
-                salary=raw.salary,
-                url=raw.url,
-                raw_text=raw.raw_text,
-                has_test=raw.has_test,
-                cover_letter=cover_letter,
-                status=VacancyStatus.NEW,
-            )
-            if created is None:
-                return None
-            record = created
-
-        # 5. Send notification card (mark send_failed if undelivered so it can be retried)
-        if self.send_card is not None:
+    async def work(self,i,rediscovered=False):
+        if self.c.app_mode=="discover" or await self.db.value("paused")=="1":return None
+        async with self.slots:
+            claim=await self.db.one("UPDATE workflow SET phase='working' WHERE id=? AND phase='pending' AND due<=unixepoch() RETURNING raw",i)
+            if claim:
+                start=time.monotonic()
+                try:
+                    v=RawVacancy(**json.loads(claim[0]))
+                    match=evaluate(v,self.gen.load_profile(),self.filters,self.c)
+                    relevant=match["score"]>=60 or (not self.gen.load_profile() and not match["reject"])
+                    await self.db.conn.execute("UPDATE vacancies SET title=?,company=?,raw_text=?,url=?,salary=?,has_test=? WHERE id=?",(v.title,v.company,v.raw_text,v.url,v.salary,v.has_test,i))
+                    await self.db.conn.execute("UPDATE workflow SET evaluation=?,evaluated=unixepoch(),phase=? WHERE id=?",(json.dumps(match),"working" if relevant else "filtered",i))
+                    if not relevant:
+                        await self.db.conn.execute("UPDATE applications SET status='CANCELLED',approved=NULL WHERE id=? AND status IN ('APPROVED','PENDING_APPROVAL')",(i,))
+                        return None
+                    rev=(await self.db.one("SELECT coalesce(max(revision),0) FROM letters WHERE id=?",i))[0]
+                    if not await self.apps.revise(i,rev,await self.gen.compose(v,match,self.db,self.c)):
+                        raise ValueError("revision conflict")
+                    await self.db.conn.execute("UPDATE workflow SET latency=? WHERE id=?",(time.monotonic()-start,i))
+                except Exception as exc:
+                    logging.warning("processing id=%d %s",i,type(exc).__name__)
+                    await self.db.conn.execute("""UPDATE workflow SET phase=CASE WHEN attempts>=3 OR ? THEN 'failed' ELSE 'pending' END,
+                    attempts=attempts+1,due=unixepoch()+ (2<<attempts)+?,error=? WHERE id=?""",(isinstance(exc,ValueError),random.random(),type(exc).__name__,i))
+                    return None
+            if not self.send_card:return await self.db.get_vacancy(i) if claim else None
+            delivery=await self.db.one("""UPDATE workflow SET delivery='sending' WHERE id=? AND delivery='pending'
+            AND (retry<=unixepoch() OR ?) RETURNING raw,tries,(SELECT revision FROM applications WHERE id=?)""",i,rediscovered,i)
+            if not delivery:return None
             try:
-                delivered = await self.send_card(record, raw.source_name)
+                if not await self.send_card(await self.db.get_vacancy(i),json.loads(delivery[0])["source_name"]):raise RuntimeError("delivery")
             except Exception as exc:
-                logger.exception(
-                    "Failed to send card for vacancy id=%d (%s:%s): %s",
-                    record.id,
-                    record.source,
-                    record.external_id,
-                    exc,
-                )
-                await self.db.update_status(record.id, VacancyStatus.SEND_FAILED)
+                delay=max(2**delivery[1]+random.random(),getattr(exc,"retry_after",0))
+                await self.db.conn.execute("""UPDATE workflow SET delivery=CASE WHEN tries>=4 OR ? THEN 'failed' ELSE 'pending' END,
+                tries=tries+1,retry=unixepoch()+?,error=? WHERE id=? AND delivery='sending'""",(type(exc).__name__ in {"TelegramForbiddenError","TelegramBadRequest"},delay,type(exc).__name__,i))
+                await self.db.conn.execute("UPDATE vacancies SET status='send_failed' WHERE id=? AND status='new'",(i,))
                 return None
-            if delivered is None:
-                logger.warning(
-                    "Card sender returned None for vacancy id=%d (%s:%s) — marking send_failed.",
-                    record.id,
-                    record.source,
-                    record.external_id,
-                )
-                await self.db.update_status(record.id, VacancyStatus.SEND_FAILED)
-                return None
-            if record.status == VacancyStatus.SEND_FAILED:
-                await self.db.update_status(record.id, VacancyStatus.NEW)
-                record = await self.db.get_vacancy(record.id) or record
-        return record
+            await self.db.conn.execute("UPDATE workflow SET delivery='sent',error=NULL WHERE id=? AND delivery='sending' AND (SELECT revision FROM applications WHERE id=?)=?",(i,i,delivery[2]))
+            await self.db.conn.execute("UPDATE vacancies SET status='new' WHERE id=? AND status='send_failed'",(i,))
+            return await self.db.get_vacancy(i)
