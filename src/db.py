@@ -82,7 +82,7 @@ class Database:
         await conn.execute("PRAGMA foreign_keys=ON")
         try:
             version = list(await conn.execute_fetchall("PRAGMA user_version"))[0][0]
-            if version > 2:
+            if version > 3:
                 raise RuntimeError("Unsupported schema")
             if version == 0:
                 await conn.executescript(_SCHEMA_SQL)
@@ -102,6 +102,10 @@ class Database:
                     )
                 await conn.execute("PRAGMA user_version=2")
                 await conn.execute("COMMIT")
+            if version < 3:
+                await conn.executescript(
+                    Path(__file__).with_name("migration_3.sql").read_text()
+                )
         except BaseException:
             await conn.close()
             raise

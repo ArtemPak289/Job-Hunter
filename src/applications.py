@@ -1,7 +1,8 @@
 """Only injected, explicitly authorized connectors may cross the submission boundary."""
 
 import asyncio
-from datetime import datetime
+import json
+from datetime import UTC, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -33,17 +34,24 @@ class Applications:
             .timestamp()
         )
 
-    async def revise(self, i: int, revision: int, letter: list[str]) -> bool:
+    async def revise(
+        self, i: int, revision: int, letter: list[str], *, generation: int | None = None
+    ) -> bool:
         if self.c.app_mode == "discover":
             return False
+        # Worker writes must still own this generation. Owner edits are allowed
+        # only after preparation and before handoff.
         if len(letter) != 6 or not letter[0].strip() or len(letter[0]) > 2500:
             return False
         return bool(
             await self.db.one(
                 """INSERT INTO letters(id,revision,content,language,provider,model,prompt,profile)
         SELECT ?,?,?,?,?,?,?,? WHERE coalesce((SELECT max(revision) FROM letters WHERE id=?),0)=?
-        AND EXISTS(SELECT 1 FROM workflow WHERE id=? AND phase IN ('working','done'))
-        AND NOT EXISTS(SELECT 1 FROM applications WHERE id=? AND status NOT IN ('APPROVED','PENDING_APPROVAL','REQUIRES_MANUAL_ACTION'))
+        AND NOT EXISTS(SELECT 1 FROM state WHERE name='paused' AND value='1')
+        AND EXISTS(SELECT 1 FROM workflow JOIN vacancies USING(id) WHERE id=?
+            AND status IN ('new','saved','send_failed')
+            AND ((? IS NULL AND phase='done') OR (generation=? AND phase='working')))
+        AND NOT EXISTS(SELECT 1 FROM applications WHERE id=? AND status NOT IN ('APPROVED','PENDING_APPROVAL'))
         RETURNING id""",
                 i,
                 revision + 1,
@@ -51,12 +59,35 @@ class Applications:
                 i,
                 revision,
                 i,
+                generation,
+                generation,
                 i,
+            )
+        )
+
+    async def expire(self, i: int | None = None) -> bool:
+        """Enforce the current age policy even after a pause or restart."""
+        cutoff = datetime.now(UTC).timestamp() - self.c.vacancy_max_age_hours * 3600
+        return bool(
+            await self.db.rows(
+                """
+        UPDATE workflow SET phase='filtered',delivery='idle',generation=generation+1,
+        evaluation=json_set(coalesce(evaluation,'{}'),'$.score',0,'$.category','Low',
+            '$.reject',json_array('expired'),'$.explanation','Publication exceeds age limit')
+        WHERE (? IS NULL OR id=?) AND phase='done' AND
+        unixepoch(raw->>'published') < ?
+        AND id IN (SELECT id FROM applications WHERE status IN ('APPROVED','PENDING_APPROVAL'))
+        RETURNING id""",
+                i,
+                i,
+                cutoff,
             )
         )
 
     async def approve(self, i: int, revision: int) -> bool:
         if self.c.app_mode == "discover":
+            return False
+        if await self.expire(i):
             return False
         return bool(
             await self.db.one(
@@ -76,8 +107,10 @@ class Applications:
     ) -> str:
         if self.c.app_mode == "discover":
             return "Discovery only"
+        if await self.expire(i):
+            return "Expired vacancy"
         row = await self.db.one(
-            """SELECT a.*,l.content,w.raw,w.evaluation FROM applications a
+            """SELECT a.*,l.content,l.profile,w.raw,w.evaluation,w.generation FROM applications a
         JOIN letters l USING(id,revision) JOIN workflow w USING(id)
         WHERE a.id=? AND revision=? AND a.status='APPROVED' AND l.approved=1""",
             i,
@@ -85,15 +118,21 @@ class Applications:
         )
         if not row:
             return "No current approval"
-        import json
 
         raw = json.loads(row["raw"])
         match = json.loads(row["evaluation"] or '{"warnings":["legacy"]}')
+        if (
+            raw.get("availability") in {"archived", "expired", "closed", "deleted"}
+            or raw.get("eligible") is False
+            or match.get("reject")
+        ):
+            await self.track(i, "cancelled")
+            return "Ineligible or closed"
         allowed = (
             connector is not None
             and not self.c.dry_run
             and self.c.app_mode == "approved_apply"
-            and row["resume"]
+            and bool((row["resume"] or "").strip())
             and row["resume"] == self.c.resume_ref
             and not raw["has_test"]
             and raw["eligible"] is True
@@ -104,15 +143,18 @@ class Applications:
         if allowed and connector:
             try:
                 async with asyncio.timeout(self.c.request_timeout):
-                    allowed = await connector.verify(i, row["resume"])
+                    allowed = (await connector.verify(i, row["resume"])) is True
             except Exception:
                 allowed = False
+        if await self.expire(i):
+            return "Expired vacancy"
         target = "SUBMITTING" if allowed else "REQUIRES_MANUAL_ACTION"
         if not await self.db.one(
             """UPDATE applications SET status=?,attempts=attempts+?,method=?
         WHERE id=? AND revision=? AND status='APPROVED'
         AND NOT EXISTS(SELECT 1 FROM state WHERE name='paused' AND value='1')
         AND EXISTS(SELECT 1 FROM vacancies JOIN workflow USING(id) WHERE id=? AND phase='done' AND status IN ('new','saved','send_failed'))
+        AND EXISTS(SELECT 1 FROM workflow WHERE id=? AND generation=?)
         AND (SELECT count(*) FROM reservations WHERE at>=?)<?
         RETURNING id""",
             target,
@@ -121,6 +163,8 @@ class Applications:
             i,
             revision,
             i,
+            i,
+            row["generation"],
             self.midnight(),
             self.c.max_applications_per_day,
         ):
@@ -145,6 +189,8 @@ class Applications:
         return status
 
     async def track(self, i: int, stage: str) -> bool:
+        if self.c.app_mode == "discover":
+            return False
         if stage == "submitted":
             return bool(
                 await self.db.one(
@@ -156,7 +202,7 @@ class Applications:
         if stage == "cancelled":
             return bool(
                 await self.db.one(
-                    "UPDATE applications SET status='CANCELLED' WHERE id=? AND status IN ('PENDING_APPROVAL','APPROVED','REQUIRES_MANUAL_ACTION') RETURNING id",
+                    "UPDATE applications SET status='CANCELLED',approved=NULL WHERE id=? AND status IN ('PENDING_APPROVAL','APPROVED','REQUIRES_MANUAL_ACTION') RETURNING id",
                     i,
                 )
             )
@@ -164,7 +210,7 @@ class Applications:
             return False
         return bool(
             await self.db.one(
-                "UPDATE applications SET stage=? WHERE id=? AND status IN ('SUBMITTED','ALREADY_APPLIED') RETURNING id",
+                "UPDATE applications SET stage=? WHERE id=? AND status IN ('SUBMITTED','ALREADY_APPLIED') AND coalesce(stage,'') NOT IN ('rejected','withdrawn') RETURNING id",
                 stage,
                 i,
             )

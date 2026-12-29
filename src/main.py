@@ -112,14 +112,14 @@ async def run():
             settings=c,
         )
         await p.recover()
-        tg = TGFolderListener(c, p.process, db)
-        hh = HHPoller(c, db, filters, p.process) if c.hh_enabled else None
+        tg = TGFolderListener(c, p.enqueue, db)
+        hh = HHPoller(c, db, filters, p.enqueue) if c.hh_enabled else None
         bot = JobRadarBot(p, tg) if c.bot_token else None
         sources: dict[str, tuple[Source | None, int]] = {
             "hh": (hh, 60 * c.hh_poll_interval_minutes),
             "tg": (tg if c.tg_enabled else None, 120),
             "linkedin": (
-                Alerts(c.alert_dir, db, p.process) if c.alert_dir else None,
+                Alerts(c.alert_dir, db, p.enqueue) if c.alert_dir else None,
                 60,
             ),
         }
