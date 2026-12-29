@@ -1,0 +1,21 @@
+services:
+  hunter:
+    image: job-hunter:${RELEASE_SHA:?missing release}
+    init: true
+    restart: unless-stopped
+    volumes:
+      - /srv/job-hunter/data:/app/data
+      - /etc/job-hunter/runtime.env:/app/.env:ro
+      - /etc/job-hunter/filters.yaml:/app/filters.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+    stop_grace_period: 35s
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: '3'

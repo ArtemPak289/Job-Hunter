@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Job Hunter update
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=15min
+Unit=job-hunter@update.service
+
+[Install]
+WantedBy=timers.target

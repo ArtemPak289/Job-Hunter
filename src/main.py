@@ -23,7 +23,9 @@ from src.cover_letter import CoverLetterGenerator, build_llm_provider
 from src.db import Database
 from src.filters import VacancyFilter
 from src.pipeline import VacancyPipeline
+from src.sources.apple_mail import AppleMail
 from src.sources.hh_poller import HHPoller
+from src.sources.icloud import ICloudAlerts
 from src.sources.linkedin_alerts import Alerts
 from src.sources.tg_folder import TGFolderListener
 
@@ -152,11 +154,18 @@ async def serve(c, db, stop):
         sources: dict[str, tuple[Source | None, int]] = {
             "hh": (hh, 60 * c.hh_poll_interval_minutes),
             "tg": (tg if c.tg_enabled else None, 120),
-            "linkedin": (
-                Alerts(c.alert_dir, db, p.enqueue) if c.alert_dir else None,
-                60,
-            ),
+            "linkedin": (None, 60),
         }
+        if c.icloud_enabled:
+            sources["linkedin"] = (ICloudAlerts(c, db, p.enqueue), 300)
+        elif c.apple_mail_enabled:
+            sources["linkedin"] = (AppleMail(db, p.enqueue), 60)
+        elif c.alert_dir:
+            sources["linkedin"] = (Alerts(c.alert_dir, db, p.enqueue), 60)
+        if (c.icloud_enabled or c.apple_mail_enabled) and c.alert_dir:
+            sources["linkedin_eml"] = (Alerts(c.alert_dir, db, p.enqueue), 60)
+        else:
+            await db.conn.execute("DELETE FROM state WHERE name='source.linkedin_eml'")
         tasks = []
 
         async def heartbeat():

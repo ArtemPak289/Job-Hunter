@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic Job Hunter health
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+Unit=job-hunter@health.service
+
+[Install]
+WantedBy=timers.target

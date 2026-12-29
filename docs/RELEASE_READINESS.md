@@ -22,3 +22,9 @@ One process owns the database. Pending notifications may repeat after interrupti
 
 ## Manual vacancy feed
 The owner now handles the entire submission outside the bot. The current verification run passed 185 tests, no skips, 88.57% overall and 91% combined core coverage. Locked sync, Ruff, formatting, mypy (22 files), two-start smoke, Compose config, image rebuild, health and stop passed. The previous v3 schema remains compatible. Back up before restart because older pending recommendations are rescored. Read the opt-in translation policy before sending any text to a provider. Telegram translation availability, delivery and model quality still require an authorized live check.
+
+## HH and LinkedIn connections
+The updated suite passed 199 tests with no skips, 88.30% overall coverage and 91% combined core coverage. Ruff lint, formatting, locked sync, mypy on src and scripts, the local restart test, Compose config, build, health and shutdown succeeded. New tests use mocked HH, IMAP, Apple Mail and launchctl. No production credentials or Apple events were used. See [setup](CONNECT_RU.md) for live activation and [blockers](BLOCKERS.md) for deployment limits.
+
+## Azure for Students
+218 tests passed locally, including 19 deployment tests. Coverage reached 88.42% across src and 91% across the three critical modules together. Locked sync, Ruff, formatting, mypy, smoke and restart passed. The two Bicep templates compiled with CLI 0.50.24. Bash syntax checks and staged systemd verification passed. The VM Compose layout ran locally with synthetic settings, temporary mounts and the repository archive build. A force-recreated worker again reported healthy. The live public GitHub workflow verdict for main was readable. Azure provisioning, regional and billing eligibility, login, IMAP, real alerts and remote backup acceptance remain pending on the owner's account. Follow [AZURE](AZURE.md).

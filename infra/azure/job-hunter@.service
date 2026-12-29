@@ -1,0 +1,11 @@
+[Unit]
+Description=Job Hunter %i
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+OnFailure=job-hunter-notice@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/job-hunter/host.sh %i
+TimeoutStartSec=40min

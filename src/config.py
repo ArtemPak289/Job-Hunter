@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     hh_token: str = Field(default="", repr=False)
     hh_pages: int = Field(2, ge=1, le=20)
     alert_dir: str = ""
+    apple_mail_enabled: bool = False
+    icloud_enabled: bool = False
+    icloud_user: str = Field(default="", repr=False)
+    icloud_app_password: str = Field(default="", repr=False)
     llm_daily_requests: int = Field(20, ge=0)
     letter_max_words: int = Field(150, ge=80, le=200)
     request_timeout: int = Field(25, ge=1, le=90)
@@ -81,6 +85,17 @@ class Settings(BaseSettings):
             raise ValueError("Set bot token and private user ID together")
         if bool(self.tg_api_id) != bool(self.tg_api_hash):
             raise ValueError("Incomplete reader credentials")
+        if self.icloud_enabled:
+            import re
+
+            if self.apple_mail_enabled:
+                raise ValueError("Choose either iCloud or Apple Mail")
+            if not re.fullmatch(
+                r"[A-Za-z0-9._+-]+(?:@[A-Za-z0-9.-]+)?", self.icloud_user
+            ) or not re.fullmatch(r"[A-Za-z0-9-]+", self.icloud_app_password):
+                raise ValueError(
+                    "Set your iCloud IMAP username and app-specific password"
+                )
         if self.hh_enabled and not self.hh_user_agent.strip():
             raise ValueError("Set HH_USER_AGENT")
         if bool(self.llm_request_cost_cap_usd) != bool(self.llm_daily_budget_usd):

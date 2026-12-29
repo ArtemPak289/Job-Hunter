@@ -436,6 +436,14 @@ class JobRadarBot:
             lines.append(
                 f"{SOURCES.get(name, name)} · {labels.get(state, state)}{suffix}"
             )
+        if self.c.icloud_enabled:
+            mail = await self.db.value("icloud:last_result", "Ожидаю первую проверку")
+            lines.append("📬 iCloud · " + mail)
+        if self.c.apple_mail_enabled:
+            mail = await self.db.value(
+                "apple_mail:last_result", "Ожидаю первую проверку"
+            )
+            lines.append("📬 Apple Mail · " + mail)
         if last := await self.db.value("translation"):
             lines.append("🇷🇺 " + last)
         if await self.db.value("menu_error"):

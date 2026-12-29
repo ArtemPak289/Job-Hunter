@@ -292,6 +292,16 @@ def _combine_description_and_skills(description: str, skills: list[str]) -> str:
     return f"{description}\n\n{skills_line}" if description else skills_line
 
 
+def hh_headers(settings: Settings) -> dict[str, str]:
+    headers = {
+        "User-Agent": settings.hh_user_agent,
+        "HH-User-Agent": settings.hh_user_agent,
+    }
+    if settings.hh_token:
+        headers["Authorization"] = "Bearer " + settings.hh_token
+    return headers
+
+
 class HHPoller:
     def __init__(
         self,
@@ -308,9 +318,7 @@ class HHPoller:
         self.db = db
         self.emit = on_vacancy
         self.experience = vacancy_filter.allowed_hh_experience
-        headers = {"User-Agent": settings.hh_user_agent}
-        if settings.hh_token:
-            headers["Authorization"] = "Bearer " + settings.hh_token
+        headers = hh_headers(settings)
         self.client = api_client or httpx.AsyncClient(
             base_url=HH_API_BASE, headers=headers, timeout=settings.request_timeout
         )
