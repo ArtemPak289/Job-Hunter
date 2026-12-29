@@ -21,3 +21,4 @@
 ## Manual vacancy feed
 - Started at main 05b0115 with a clean worktree. Baseline 157 tests passed. Owner examples reproduced false positives for roundups, job seekers and relocation. Existing lists include filtered posts. Next address intake and letters, then translation, owner UI, integration tests and release checks. Telegram docs returned HTTP 403, so use locked SDK contracts and flag live verification.
 - Added Telegram role/field parsing, multilingual exclusions, office/relocation policy and shorter bilingual letters with profile evidence. Re-evaluate older pending recommendations without replaying sends. Focused tests passed (62). Next implement translation and manual-only navigation.
+- Added read-only Telegram translation by monitored message ID, success caching, rate-limit handling and optional shared-budget model translation. 15 feed tests and mypy passed. Next wire translation and the owner menu to actual delivery.

@@ -13,12 +13,13 @@ import asyncio
 import inspect
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
 from telethon import TelegramClient, events, utils
-from telethon.tl.functions.messages import GetDialogFiltersRequest
+from telethon.tl.functions.messages import GetDialogFiltersRequest, TranslateTextRequest
 from telethon.tl.types import (
     Channel,
     Chat,
@@ -223,6 +224,7 @@ class TGFolderListener:
     def __init__(
         self, settings: Settings, on_vacancy: VacancyCallback, db=None
     ) -> None:
+        self._translate_after = 0.0
         self.db = db
         self.settings = settings
         self.on_vacancy = on_vacancy
@@ -433,6 +435,29 @@ class TGFolderListener:
             source_name=chat.display_name,
         )
         await self.on_vacancy(vacancy)
+
+    async def translate_post(self, external_id: str) -> str:
+        """Read Telegram's translation of one monitored post, without forwarding it."""
+        if (
+            not self.authorized
+            or not self._client
+            or time.monotonic() < self._translate_after
+        ):
+            return ""
+        peer, post = map(int, external_id.split(":"))
+        if peer not in self._monitored_chats or post <= 0:
+            return ""
+        try:
+            result = await self._client(
+                TranslateTextRequest(to_lang="ru", peer=peer, id=[post]),
+                flood_sleep_threshold=0,
+            )
+            return result.result[0].text if result.result else ""
+        except Exception as exc:
+            self._translate_after = time.monotonic() + max(
+                30, getattr(exc, "seconds", 0)
+            )
+            raise
 
     async def stop(self) -> None:
         if self._client is not None:

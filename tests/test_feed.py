@@ -75,3 +75,57 @@ async def test_recover_old_roundup_without_repeating_good_cards(pipe):
         for r in await pipe.db.rows("SELECT phase,delivery FROM workflow ORDER BY id")
     ] == [("filtered", "idle"), ("done", "sent")]
     assert len(await pipe.db.rows("SELECT * FROM letters")) == 2
+
+
+async def test_translate_by_monitored_id_only(pipe):
+    from telethon.tl.types import TextWithEntities
+    from telethon.tl.types.messages import TranslateResult
+
+    from src.translation import Translator
+
+    tg = TGFolderListener(pipe.c, pipe.process, pipe.db)
+    tg.authorized = True
+    tg._monitored_chats = {-100553: MonitoredChat(-100553, "Example")}
+    tg._client = AsyncMock(
+        return_value=TranslateResult([TextWithEntities("Требуется разработчик", [])])
+    )
+    translator = Translator(pipe.db, pipe.c, tg, None)
+    job = vacancy("-100553:42", "tg", raw_text="Dasturchi kerak")
+    for _ in range(2):
+        assert await translator.russian(job) == "Требуется разработчик"
+    tg._client.assert_awaited_once()
+    req = tg._client.call_args.args[0]
+    assert (req.to_lang, req.peer, req.id, req.text) == ("ru", -100553, [42], None)
+    job.external_id = "-100333:42"
+    assert not await translator.russian(job)
+    tg._client.assert_awaited_once()
+    job.external_id = "-100553:42"
+    job.raw_text += "!"
+    tg._client.side_effect = TimeoutError("private")
+    assert not await translator.russian(job)
+    assert "private" not in await pipe.db.value("translation")
+    assert not await translator.russian(job)
+    assert tg._client.await_count == 2
+
+
+async def test_llm_translation_opt_in_limits_and_sanitization(pipe):
+    from src.translation import Translator
+
+    provider = SimpleNamespace(
+        generate=AsyncMock(return_value='{"ru":"Ищем разработчика Java"}')
+    )
+    tr = Translator(pipe.db, pipe.c, None, provider)
+    v = vacancy(raw_text="Dasturchi kerak @contact https://job.example 998555555555")
+    assert not await tr.russian(v)
+    provider.generate.assert_not_called()
+    pipe.c.translate_uz_with_llm = True
+    pipe.c.llm_daily_requests = 2
+    assert await tr.russian(v) == "Ищем разработчика Java"
+    assert "contact" not in provider.generate.call_args.args[1]
+    assert "job.example" not in provider.generate.call_args.args[1]
+    assert "998" not in provider.generate.call_args.args[1]
+    provider.generate.return_value = "[]"
+    v.raw_text += " updated"
+    assert not await tr.russian(v)
+    assert not await tr.russian(v)
+    assert provider.generate.await_count == 2
