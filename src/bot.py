@@ -6,7 +6,10 @@ from datetime import datetime
 
 import httpx
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardMarkup,
@@ -15,16 +18,26 @@ from aiogram.types import (
 from aiogram.types import InlineKeyboardButton as Button
 
 from src.cover_letter import detect_language
-from src.matching import canonical, digest
+from src.listings import uzbek
+from src.matching import digest
 from src.models import RawVacancy
+from src.presentation import (
+    COMMANDS,
+    HELP,
+    MENU,
+    SOURCES,
+    STAGES,
+    WELCOME,
+    card,
+    clip,
+    explanation,
+    local_label,
+    local_time,
+    main_menu,
+)
+from src.presentation import build_vacancy_keyboard as build_vacancy_keyboard
 from src.reporting import activity, timeline
-
-HELP = """/status /settings /sources /sync_folder /pause /resume
-/search keyword • /today /vacancies /saved /applications
-/stats /export /card ID /history ID
-/edit ID revision new text
-/track ID submitted|viewed|interview|rejected|offer|withdrawn|cancelled|not_sent
-Apply approves the displayed revision for manual review. Record submitted only after confirmation on the site."""
+from src.translation import Translator
 
 
 def authorized(owner, user, chat):
@@ -45,39 +58,6 @@ def chunks(text: str):
         yield text[start:]
 
 
-def build_vacancy_keyboard(
-    vacancy, can_auto_apply=False, revision=0, link=None, *, editable=True
-):
-    rows = []
-    if revision:
-        actions = (
-            [
-                ("apply", "review"),
-                ("regenerate", "edit"),
-                ("save", "skip"),
-                ("explain",),
-            ]
-            if editable
-            else [("review", "explain")]
-        )
-        for pair in actions:
-            rows.append(
-                [
-                    Button(
-                        text=name.title(),
-                        callback_data=f"{name}:{vacancy.id}:{revision}",
-                    )
-                    for name in pair
-                ]
-            )
-    for name, url in [("Open original", vacancy.url), ("Application link", link)]:
-        if canonical(url):
-            rows.append(
-                [Button(text=name, url=url.partition("?")[0].partition("#")[0])]
-            )
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 class JobRadarBot:
     def __init__(self, pipeline, tg, *, refresh=None):
         self.refresh = refresh
@@ -86,6 +66,7 @@ class JobRadarBot:
         self.apps = pipeline.apps
         self.c = pipeline.c
         self.tg = tg
+        self.translator = Translator(self.db, self.c, tg, pipeline.gen.provider)
         self.bot = Bot(self.c.bot_token)
         self.dp = Dispatcher()
         self.dp.message.register(self.command)
@@ -95,7 +76,7 @@ class JobRadarBot:
 
     async def send(self, text, **kwargs):
         async with self.lock:
-            parts = list(chunks(text))
+            parts = [text] if kwargs.get("parse_mode") == "HTML" else list(chunks(text))
             msg = None
             for index, part in enumerate(parts):
                 msg = await self.bot.send_message(
@@ -114,75 +95,219 @@ class JobRadarBot:
             i,
         )
 
+    async def register_menu(self):
+        try:
+            await self.bot.set_my_commands(
+                [
+                    BotCommand(command=key, description=label)
+                    for key, label in COMMANDS.items()
+                ],
+                scope=BotCommandScopeChat(chat_id=self.c.my_chat_id),
+            )
+        except (TelegramAPIError, TimeoutError) as exc:
+            # Keep polling if the owner has not yet started the private chat.
+            await self.db.put("menu_error", type(exc).__name__)
+        else:
+            await self.db.put("menu_error", "")
+
     async def send_vacancy_card(self, v, source_name=""):
         r = await self.details(v.id)
         if not r:
-            return await self.send(f"Legacy #{v.id} {v.title} {v.status}")
+            return await self.send(f"Архив · #{v.id} {v.title}")
         m = json.loads(r["evaluation"] or "{}")
-        raw = json.loads(r["raw"])
-        title = " ".join(v.title.split())[:110]
-        company = " ".join(v.company.split())[:80]
+        raw = RawVacancy(**json.loads(r["raw"]))
         editable = (
             r["phase"] == "done"
             and r["status"] in {"PENDING_APPROVAL", "APPROVED"}
             and self.c.app_mode != "discover"
+            and v.status not in {"skipped", "applied"}
         )
-        warnings = m.get("warnings", []) + m.get("reject", [])
-        if r["error"] in {"changed_after_handoff", "identity_conflict"}:
-            warnings.append("Changed listing. Check application history.")
-        summary = f"""#{v.id} {title} • {company}
-{v.source} • {str(raw["published"] or "?")[:32]} • {str(raw["location"] or "?")[:60]} • {str(raw["work_format"] or "?")[:50]}
-{str(v.salary or "")[:80]} • {raw["availability"]}
-Alignment {m.get("score", "?")} {m.get("category", "")}
-Skills {", ".join(m.get("matched", []))[:180]}
-Gaps {", ".join(m.get("missing", []))[:180]}
-{", ".join(warnings)[:180]}
-{r["stage"] or r["status"] or v.status} • {r["provider"] or ""} r{r["revision"] or 0}"""
+        urls = [raw.url, raw.application_url, *raw.post_links]
+        urls.extend(
+            row[0]
+            for row in await self.db.rows(
+                "SELECT original_url FROM aliases WHERE id=? ORDER BY discovered DESC",
+                v.id,
+            )
+        )
+        translation = None
+        if uzbek(raw.title + "\n" + raw.raw_text):
+            translation = await self.translator.russian(raw)
+        markup = build_vacancy_keyboard(
+            v,
+            revision=r["revision"],
+            editable=editable,
+            urls=urls,
+            show_translation=translation is not None,
+            letter=r["content"],
+            can_track=editable or r["status"] == "REQUIRES_MANUAL_ACTION",
+        )
+        text = card(
+            v,
+            raw,
+            m,
+            r,
+            self.c.app_timezone,
+            translation,
+            any(b.url for b in markup.inline_keyboard[0]),
+        )
+        return await self.send(text, parse_mode="HTML", reply_markup=markup)
+
+    async def translation(self, r):
+        result = await self.translator.russian(RawVacancy(**json.loads(r["raw"])))
+        if result:
+            return await self.send(
+                "🇷🇺 Машинный перевод · сверь условия с оригиналом\n\n" + result
+            )
         return await self.send(
-            summary[:1200] + "\n" + (r["content"] or ""),
-            reply_markup=build_vacancy_keyboard(
-                v,
-                revision=r["revision"],
-                editable=editable,
-                link=raw.get("application_url") or raw.get("url")
-                if raw.get("url") != v.url
-                else raw.get("application_url"),
-            ),
+            (await self.db.value("translation") or "Перевод недоступен")
+            + ". Оригинал доступен в карточке."
+        )
+
+    async def listings(self, cmd: str, arg: str = "", page: int = 0):
+        if (
+            cmd not in {"/vacancies", "/search", "/today", "/applications", "/saved"}
+            or not 0 <= page <= 999999
+        ):
+            return
+        if cmd == "/search" and not arg:
+            return await self.send(
+                "Напиши должность или компанию после команды, например /search Java"
+            )
+        if len(arg.encode()) > 36:
+            return await self.send("Сократи запрос до 36 байт, например /search Java")
+        rows = await self.db.rows(
+            """SELECT v.id,v.title,w.evaluation->>'score' score,coalesce(stage,a.status,'') progress
+               FROM vacancies v JOIN workflow w USING(id) LEFT JOIN applications a USING(id)
+               WHERE instr(casefold(v.title||' '||v.company),?1)>0
+               AND CASE ?2
+               WHEN '/applications' THEN a.id IS NOT NULL AND (v.status!='skipped' OR a.submitted IS NOT NULL)
+               WHEN '/saved' THEN v.status='saved'
+               ELSE w.phase='done' AND w.evaluation->>'score'>=60
+                    AND v.status IN ('new','saved','send_failed')
+                    AND a.status IN ('PENDING_APPROVAL','APPROVED')
+                    AND (?2!='/today' OR unixepoch(v.created_at)>=?3)
+                    AND coalesce(unixepoch(w.raw->>'published'),unixepoch())>=unixepoch()-?4
+               END
+               ORDER BY v.id DESC LIMIT 9 OFFSET ?5""",
+            arg.casefold(),
+            cmd,
+            self.apps.midnight(),
+            self.c.vacancy_max_age_hours * 3600,
+            page * 8,
+        )
+        if not rows:
+            return await self.send(
+                "Здесь пока пусто. Проверь /sources или открой /vacancies."
+            )
+        lines = [f"💼 {COMMANDS[cmd[1:]]} · стр. {page + 1}"]
+        buttons = []
+        for row in rows[:8]:
+            title = clip(row["title"], 65)
+            detail = (
+                STAGES.get(row["progress"], "")
+                if cmd == "/applications"
+                else f"{row['score'] or 0}/100"
+            )
+            lines.append(f"\n/card {row['id']} · {detail}\n{title}")
+            buttons.append(
+                [
+                    Button(
+                        text=f"#{row['id']} · {clip(title, 38)}",
+                        callback_data=f"open:{row['id']}",
+                    )
+                ]
+            )
+        nav = []
+        for target, label in [(page - 1, "← Назад"), (page + 1, "Ещё →")]:
+            if target >= 0 and (target < page or len(rows) > 8):
+                nav.append(
+                    Button(text=label, callback_data=f"list:{cmd}:{target}:{arg}")
+                )
+        if nav:
+            buttons.append(nav)
+        return await self.send(
+            "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
         )
 
     async def action(self, q: CallbackQuery):
         if not q.message or not authorized(
             self.c.my_chat_id, q.from_user.id, q.message.chat.id
         ):
-            return await q.answer("Denied")
+            return await q.answer("Нет доступа")
         try:
-            action, key, rev = (q.data or "").split(":")
+            data = q.data or ""
+            if data.startswith("open:"):
+                index = int(data[5:])
+                if not 0 < index < 2**63:
+                    return await q.answer("Неверный номер")
+                await q.answer()
+                vacancy = await self.db.get_vacancy(index)
+                if vacancy:
+                    return await self.send_vacancy_card(vacancy)
+                return await self.send("Вакансия не найдена")
+            if data.startswith("list:"):
+                _, cmd, page, arg = data.split(":", 3)
+                page_number = int(page)
+                await q.answer()
+                return await self.listings(cmd, arg, page_number)
+            action, key, rev = data.split(":")
             i, n = int(key), int(rev)
         except ValueError:
-            return await q.answer("Invalid")
+            return await q.answer("Неверная кнопка")
         if self.c.app_mode == "discover" or not 0 < i < 2**63:
-            return await q.answer("Unavailable")
+            return await q.answer("Недоступно")
         r = await self.details(i)
-        if not r or r["revision"] != n:
-            return await q.answer("Stale revision")
+        if not r or (r["revision"] or 0) != n:
+            return await q.answer("Карточка устарела")
         await q.answer()
+        if action == "description":
+            raw = json.loads(r["raw"])
+            return await self.send(
+                raw.get("raw_text") or raw.get("title") or "Описание не указано"
+            )
+        if action == "translate":
+            return await self.translation(r)
+        if action == "explain":
+            return await self.send(explanation(json.loads(r["evaluation"] or "{}")))
+        if not n:
+            return
+        if action == "review":
+            return await self.send(r["content"])
+        if action == "confirm":
+            return await self.send(
+                f"Ты уже отправил отклик по вакансии #{i}? Эта кнопка только обновит историю.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [
+                            Button(
+                                text="Да, уже отправил",
+                                callback_data=f"submitted:{i}:{n}",
+                            ),
+                            Button(text="Назад", callback_data=f"open:{i}"),
+                        ]
+                    ]
+                ),
+            )
+        if action == "submitted":
+            ok = await self.apps.record_manual(i, n)
+            return await self.send(
+                "✅ Отклик записан" if ok else "Уже отмечено или карточка устарела"
+            )
         if await self.db.value("paused") == "1":
-            return await self.send("Paused. Use /resume.")
+            return await self.send("На паузе. Продолжить — /resume.")
         if action in {"apply", "regenerate", "edit"} and r["phase"] != "done":
-            return await self.send("Listing changed. Check the latest card.")
+            return await self.send("Вакансия изменилась. Открой свежую карточку.")
+        # Legacy keyboards can only request a manual handoff. No connector.
         if action == "apply":
             if r["status"] not in {"PENDING_APPROVAL", "APPROVED"}:
                 return await self.send(
-                    "Existing application • "
-                    + r["status"]
-                    + ". Check history before taking action."
+                    "Уже есть запись • " + r["status"] + ". Проверь историю."
                 )
             if self.refresh:
                 try:
                     if not await self.refresh(i):
-                        return await self.send(
-                            "Vacancy changed or no longer available. Review the latest card."
-                        )
+                        return await self.send("Условия изменились. Проверь оригинал.")
                 except (
                     httpx.HTTPError,
                     TimeoutError,
@@ -191,18 +316,16 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                     TypeError,
                     AttributeError,
                 ):
-                    return await self.send(
-                        "Could not verify HH availability. No approval recorded. Check the original site."
-                    )
+                    return await self.send("Не удалось проверить вакансию. Открой HH.")
             await self.apps.approve(i, n)
             outcome = await self.apps.apply(i, n)
             if outcome != "REQUIRES_MANUAL_ACTION":
                 return await self.send(outcome)
             return await self.send(
                 outcome
-                + " • No application sent. Check availability, location, screening and resume on the original site. Confirm with /track "
+                + " • Ничего не отправлено. Откликнись самостоятельно и затем укажи /track "
                 + key
-                + " submitted only after success."
+                + " submitted"
             )
         if action in {"save", "skip"}:
             result = await self.db.one(
@@ -218,16 +341,12 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                 n,
             )
             if not result:
-                return await self.send("Locked or stale revision")
-            return await self.send("Saved" if action == "save" else "Skipped")
-        if action == "review":
-            return await self.send(r["content"])
-        if action == "explain":
+                return await self.send("Карточка устарела или закрыта")
             return await self.send(
-                json.loads(r["evaluation"] or "{}").get("explanation", "Legacy entry")
+                "⭐ Сохранено в /saved" if action == "save" else "Пропущено"
             )
         if action == "edit":
-            return await self.send(f"/edit {i} {n} Your full replacement letter")
+            return await self.send(f"/edit {i} {n} Новый текст письма")
         if action == "regenerate":
             if i in self.regenerating or r["status"] not in {
                 "PENDING_APPROVAL",
@@ -244,7 +363,7 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                     True,
                 )
                 if not await self.apps.revise(i, n, letter):
-                    await self.send("Locked or stale revision")
+                    await self.send("Карточка устарела или закрыта")
 
             finally:
                 self.regenerating.discard(i)
@@ -270,39 +389,81 @@ Gaps {", ".join(m.get("missing", []))[:180]}
         )
 
     async def health(self):
-        return "\n".join(
-            f"{r[0]} {r[1]}"
-            for r in await self.db.rows(
-                "SELECT * FROM state WHERE name LIKE 'source.%'"
+        labels = {
+            "HEALTHY": "🟢 работает",
+            "DISABLED": "⚪ выключен",
+            "AUTH_REQUIRED": "🔑 проверь доступ",
+            "RATE_LIMITED": "🕒 лимит запросов",
+            "DEGRADED": "🟡 есть ошибки",
+            "UNAVAILABLE": "🔴 нет связи",
+        }
+        lines = ["📡 Источники и сервисы"]
+        for key, value in await self.db.rows(
+            "SELECT * FROM state WHERE name LIKE 'source.%' ORDER BY name"
+        ):
+            name = key.removeprefix("source.")
+            state, *parts = value.split()
+            stamp = local_time(parts[-1], self.c.app_timezone) if parts else ""
+            suffix = f" · {stamp}" if stamp and stamp != "дата неизвестна" else ""
+            lines.append(
+                f"{SOURCES.get(name, name)} · {labels.get(state, state)}{suffix}"
             )
-        )
+        if last := await self.db.value("translation"):
+            lines.append("🇷🇺 " + last)
+        if await self.db.value("menu_error"):
+            lines.append("Команды не установлены. Повтори /menu.")
+        return "\n".join(lines)
 
     async def command(self, msg: Message):
         if not msg.from_user or not authorized(
             self.c.my_chat_id, msg.from_user.id, msg.chat.id
         ):
             return
-        cmd, _, arg = (msg.text or "").strip().partition(" ")
+        text = (msg.text or "").strip()
+        cmd, _, arg = MENU.get(text, text).partition(" ")
+        arg = arg.strip()
         cmd = cmd.split("@")[0]
+        if cmd in {"/start", "/menu"}:
+            if await self.db.value("menu_error"):
+                await self.register_menu()
+            return await self.send(WELCOME, reply_markup=main_menu())
         if cmd in {"/pause", "/resume"}:
             await self.db.put("paused", "1" if cmd == "/pause" else "0")
         if cmd == "/settings":
             return await self.send(
-                f"{self.c.app_mode} • dry_run={self.c.dry_run} • manual only\n"
-                f"Daily limit {self.c.max_applications_per_day} • max age {self.c.vacancy_max_age_hours} h\n"
-                f"{self.c.llm_provider} • request cap {self.c.request_limit} • 09:00 {self.c.app_timezone}"
+                f"⚙️ Job Hunter · только ручные отклики\n"
+                f"📍 {local_label(self.c.candidate_cities[0])} · переезд {'разрешён' if self.c.allow_relocation else 'исключён'}\n"
+                f"Вакансии до {self.c.vacancy_max_age_hours} ч · от 60 баллов\n"
+                f"Модель · {self.c.llm_provider if self.p.gen.provider else 'выключена'} · лимит {self.c.request_limit} в день\n"
+                f"Перевод через модель · {'включён' if self.c.translate_uz_with_llm and self.p.gen.provider else 'выключен'}\n"
+                f"Сводка · 09:00 {self.c.app_timezone}\n\n/sources · /sync_folder · /pause · /resume"
             )
         if cmd in {"/pause", "/resume", "/status"}:
+            state = (
+                "⏸ Рекомендации на паузе. Сбор продолжается. /resume"
+                if await self.db.value("paused") == "1"
+                else "🟢 Рекомендации включены"
+            )
+            if self.c.app_mode == "discover":
+                state = "Только сбор вакансий"
             return await self.send(
-                f"{self.c.app_mode} dry_run={self.c.dry_run} manual only • paused={await self.db.value('paused', '0')}\n"
-                + await self.stats()
+                state + " · Отклики вручную\n\n" + await self.stats()
             )
         if cmd == "/sources":
-            return await self.send(await self.health() or "Starting")
+            return await self.send(await self.health())
         if cmd == "/stats":
             return await self.send(await self.stats())
         if cmd == "/sync_folder":
-            return await self.send(f"{len(await self.tg.sync_folder())} chats")
+            if not self.tg or not self.c.tg_enabled:
+                return await self.send("Чтение Telegram выключено.")
+            try:
+                async with asyncio.timeout(self.c.request_timeout):
+                    count = len(await self.tg.sync_folder())
+            except Exception as exc:
+                return await self.send(
+                    f"Не удалось обновить папку · {type(exc).__name__}"
+                )
+            return await self.send(f"Каналов и чатов в списке · {count}")
         if cmd == "/export":
             buf = io.StringIO()
             writer = csv.writer(buf)
@@ -315,18 +476,34 @@ Gaps {", ".join(m.get("missing", []))[:180]}
             return await msg.answer_document(
                 BufferedInputFile(buf.getvalue().encode(), filename="tracker.csv")
             )
-        if cmd in {"/card", "/history", "/track", "/edit"}:
+        if cmd in {"/card", "/history", "/track", "/edit", "/translate", "/letter"}:
             try:
                 key, *args = arg.split(maxsplit=2)
                 i = int(key)
                 v = await self.db.get_vacancy(i)
                 if not v:
-                    return await self.send("Unknown ID")
+                    return await self.send("Вакансия не найдена")
                 if cmd == "/history":
-                    return await self.send(await timeline(self.db, i))
+                    return await self.send(
+                        await timeline(self.db, i, self.c.app_timezone)
+                    )
                 if cmd == "/card":
                     return await self.send_vacancy_card(v)
-                if cmd == "/track":
+                if cmd == "/translate":
+                    record = await self.details(i)
+                    if record:
+                        return await self.translation(record)
+                    return await self.send("Описание недоступно")
+                if cmd == "/letter":
+                    return await self.send(v.cover_letter or "Письмо ещё не готово")
+                if cmd == "/track" and args and args[0] == "submitted":
+                    record = await self.details(i)
+                    ok = bool(
+                        record and await self.apps.record_manual(i, record["revision"])
+                    )
+                    if not ok:
+                        ok = await self.apps.track(i, "submitted")
+                elif cmd == "/track":
                     ok = await self.apps.track(i, args[0])
                 else:
                     revision, body = args
@@ -342,24 +519,11 @@ Gaps {", ".join(m.get("missing", []))[:180]}
                             digest(self.p.gen.load_profile()),
                         ],
                     )
-                return await self.send("Updated" if ok else "Invalid or locked")
+                return await self.send(
+                    "Готово" if ok else "Проверь номер, версию и статус"
+                )
             except (ValueError, IndexError, OverflowError):
                 return await self.send(HELP)
         if cmd in {"/search", "/today", "/vacancies", "/saved", "/applications"}:
-            rows = await self.db.rows(
-                """SELECT id,title,v.status,coalesce(stage,a.status,'') progress FROM vacancies v LEFT JOIN applications a USING(id)
-            WHERE (title LIKE ? OR company LIKE ?) AND (?!='/saved' OR v.status='saved')
-            AND (?!='/today' OR unixepoch(created_at)>=?) AND (?!='/applications' OR a.id IS NOT NULL)
-            ORDER BY id DESC LIMIT 25""",
-                "%" + arg + "%",
-                "%" + arg + "%",
-                cmd,
-                cmd,
-                self.apps.midnight(),
-                cmd,
-            )
-            return await self.send(
-                "\n".join(f"/card {r[0]} {r[1][:75]} {r[2]} {r[3]}" for r in rows)
-                or "No results"
-            )
-        await self.send(HELP)
+            return await self.listings(cmd, arg)
+        await self.send(HELP, reply_markup=main_menu())

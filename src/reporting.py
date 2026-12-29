@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from src.config import Settings
 from src.db import Database
+from src.presentation import SOURCES, STAGES
 
 _ACTIVITY = """
 WITH events AS (
@@ -35,11 +36,21 @@ async def activity(db: Database, settings: Settings, since: float = 0) -> str:
     rows = await db.rows(_ACTIVITY, since)
     today = datetime.now(ZoneInfo(settings.app_timezone)).date().isoformat()
     usage = await db.one("SELECT requests FROM usage WHERE day=?", today)
-    lines = [f"Daily LLM requests {usage[0] if usage else 0}/{settings.request_limit}"]
+    lines = [
+        "☀️ Утренняя сводка" if since else "📊 Статистика",
+        f"Запросы к модели сегодня · {usage[0] if usage else 0}/{settings.request_limit}",
+    ]
     for row in rows:
         lines.append(
-            " • ".join(f"{k} {row[k]}" for k in row.keys() if row[k] is not None)
+            f"\n{SOURCES.get(row['source'], row['source'])} · собрано {row['total']}"
         )
+        lines.append(f"Подходящих {row['relevant']} · писем {row['prepared']}")
+        lines.append(f"Откликов {row['submitted']} · проверить вручную {row['manual']}")
+        lines.append(f"Ответов {row['responses']} · собеседований {row['interviews']}")
+        latency = (
+            f" · обработка {row['seconds']} с" if row["seconds"] is not None else ""
+        )
+        lines.append(f"Ошибок {row['failures']}" + latency)
     if not since:
         cohort = await db.one("""SELECT count(*) submitted,
          sum(EXISTS(SELECT 1 FROM history h WHERE h.id=a.id AND h.status IN ('interview','rejected','offer'))) responded,
@@ -47,16 +58,16 @@ async def activity(db: Database, settings: Settings, since: float = 0) -> str:
          FROM applications a WHERE a.submitted IS NOT NULL""")
         if cohort and cohort["submitted"]:
             lines.append(
-                f"Response rate {cohort['responded'] / cohort['submitted']:.0%} • Interviews {cohort['interviewed'] / cohort['submitted']:.0%}"
+                f"Доля ответов {cohort['responded'] / cohort['submitted']:.0%} • Собеседования {cohort['interviewed'] / cohort['submitted']:.0%}"
             )
     if not sum(r["relevant"] for r in rows):
-        lines.append("No relevant vacancies")
+        lines.append("Подходящих вакансий пока нет")
     return "\n".join(lines)
 
 
-async def timeline(db: Database, i: int) -> str:
+async def timeline(db: Database, i: int, zone: str) -> str:
     rows = await db.rows(
-        """SELECT datetime(at,'unixepoch') stamp,event FROM (
+        """SELECT at,event FROM (
     SELECT unixepoch(created_at) at,'DISCOVERED' event FROM vacancies WHERE id=?
     UNION ALL SELECT created,'PREPARED r'||revision FROM letters WHERE id=?
     UNION ALL SELECT at,status FROM history WHERE id=?
@@ -65,4 +76,9 @@ async def timeline(db: Database, i: int) -> str:
         i,
         i,
     )
-    return f"#{i} • UTC\n" + "\n".join(f"{r['stamp']} {r['event']}" for r in rows)
+    lines = [f"🕓 История #{i} · {zone}"]
+    for at, event in rows:
+        date = datetime.fromtimestamp(at, ZoneInfo(zone)).strftime("%d.%m.%Y %H:%M")
+        label = STAGES.get(event, event.replace("PREPARED r", "Письмо v"))
+        lines.append(f"{date} · {label}")
+    return "\n".join(lines)

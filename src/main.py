@@ -175,6 +175,7 @@ async def serve(c, db, stop):
         async def polling():
             assert bot is not None
             await bot.bot.get_me()
+            await bot.register_menu()
             await db.put(
                 "source.bot",
                 "HEALTHY authenticated "
