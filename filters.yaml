@@ -41,6 +41,13 @@ case_sensitive_in_body:
 # Указаны и латинская "1C", и кириллическая "1С".
 exclude_title:
   - Senior
+  - Старший
+  - Ведущий
+  - Sales
+  - Продажи
+  - продажам
+  - Mobile
+  - Лид
   - Lead
   - Staff
   - Principal

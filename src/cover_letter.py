@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import random
 import re
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -10,6 +12,7 @@ from typing import Literal
 import httpx
 
 from src.config import Settings
+from src.matching import digest, verified_skills
 
 logger = logging.getLogger(__name__)
 
@@ -144,11 +147,12 @@ def build_llm_provider(settings: Settings) -> LLMProvider | None:
             return GeminiProvider(
                 api_key=settings.gemini_api_key.strip(),
                 model=settings.gemini_model,
+                timeout=settings.request_timeout,
             )
         except Exception as exc:
             logger.warning(
                 "Failed to initialize Gemini provider: %s. Using template fallback.",
-                exc,
+                type(exc).__name__,
             )
             return None
     if provider_name == "openai":
@@ -161,6 +165,7 @@ def build_llm_provider(settings: Settings) -> LLMProvider | None:
             api_key=settings.openai_api_key.strip(),
             base_url=settings.openai_base_url,
             model=settings.openai_model,
+            timeout=settings.request_timeout,
         )
     logger.warning("Unknown LLM_PROVIDER=%r — using template fallback.", provider_name)
     return None
@@ -174,6 +179,7 @@ class CoverLetterGenerator:
     ) -> None:
         self.profile_path = Path(profile_path)
         self.provider = provider
+        self._cache_locks = [asyncio.Lock() for _ in range(32)]
 
     @property
     def provider_label(self) -> str:
@@ -183,11 +189,6 @@ class CoverLetterGenerator:
         return self.profile_path.read_text() if self.profile_path.is_file() else ""
 
     async def compose(self, v, match, db, c, refresh=False):
-        import json
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
-
-        from src.matching import digest, skills
 
         lang = detect_language(v.title, v.raw_text)
         profile_text = self.load_profile()
@@ -203,24 +204,38 @@ class CoverLetterGenerator:
                     model,
                     self.provider_label,
                     c.letter_max_words,
-                    "v2",
+                    "v3",
+                    match["matched"],
                 ]
             )
         )
+        # Bound memory while serializing concurrent work for identical cache keys.
+        async with self._cache_locks[int(key[:2], 16) % len(self._cache_locks)]:
+            return await self._compose(
+                v, match, db, c, refresh, key, lang, profile_text, profile, model
+            )
+
+    async def _compose(
+        self, v, match, db, c, refresh, key, lang, profile_text, profile, model
+    ):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
         if not refresh and (
             cached := await db.one("SELECT result FROM cache WHERE key=?", key)
         ):
             return json.loads(cached[0])
         # Providers can only select evidence. Never render arbitrary model output.
-        evidence = [x for x in match["matched"] if x in skills(profile_text)]
+        known = verified_skills(profile_text)
+        evidence = [x for x in match["matched"] if x in known]
         provider = "template"
-        if self.provider and evidence and c.llm_daily_requests:
+        if self.provider and evidence and c.request_limit:
             for attempt in range(2):
                 day = datetime.now(ZoneInfo(c.app_timezone)).date().isoformat()
                 if not await db.one(
                     "INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<? RETURNING requests",
                     day,
-                    c.llm_daily_requests,
+                    c.request_limit,
                 ):
                     break
                 try:
@@ -233,14 +248,24 @@ class CoverLetterGenerator:
                     if (
                         isinstance(choices, list)
                         and 0 < len(choices) <= 3
-                        and all(x in evidence for x in choices)
+                        and all(isinstance(x, str) and x in evidence for x in choices)
+                        and len(set(choices)) == len(choices)
                     ):
                         evidence = choices
                         provider = self.provider.name
                     break
-                except (TimeoutError, httpx.TransportError):
+                except (
+                    TimeoutError,
+                    httpx.TransportError,
+                    httpx.HTTPStatusError,
+                ) as exc:
+                    if (
+                        isinstance(exc, httpx.HTTPStatusError)
+                        and exc.response.status_code < 500
+                    ):
+                        break
                     if not attempt:
-                        await asyncio.sleep(0.3)
+                        await asyncio.sleep(0.3 + random.random() * 0.2)
                 except Exception as exc:
                     logger.warning("Provider fallback %s", type(exc).__name__)
                     break
@@ -307,10 +332,11 @@ class CoverLetterGenerator:
             lang,
             provider,
             model if provider != "template" else "",
-            "v2",
+            "v3",
             profile,
         ]
-        await db.conn.execute(
-            "INSERT OR REPLACE INTO cache VALUES(?,?)", (key, json.dumps(result))
-        )
+        if not refresh and (provider != "template" or not self.provider):
+            await db.conn.execute(
+                "INSERT OR REPLACE INTO cache VALUES(?,?)", (key, json.dumps(result))
+            )
         return result

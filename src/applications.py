@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from src.config import Settings
 from src.db import Database
+from src.matching import digest
 
 
 class Connector(Protocol):
@@ -128,8 +129,14 @@ class Applications:
         ):
             await self.track(i, "cancelled")
             return "Ineligible or closed"
+        profile_path = self.c.resolved_profile_path
+        current_profile = (
+            digest(profile_path.read_text()) if profile_path.is_file() else None
+        )
         allowed = (
-            connector is not None
+            current_profile is not None
+            and current_profile == row["profile"]
+            and connector is not None
             and not self.c.dry_run
             and self.c.app_mode == "approved_apply"
             and bool((row["resume"] or "").strip())

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, field_validator, model_validator
@@ -25,12 +27,20 @@ class Settings(BaseSettings):
     max_applications_per_day: int = Field(5, ge=1)
     vacancy_max_age_hours: int = Field(72, ge=1)
     app_timezone: str = "Asia/Tashkent"
+    candidate_countries: list[str] = ["Uzbekistan", "Узбекистан", "Узбекистана"]
+    candidate_cities: list[str] = ["Tashkent", "Ташкент"]
+    llm_daily_budget_usd: Decimal = Field(
+        default=Decimal(0), ge=0, decimal_places=8, max_digits=16
+    )
+    llm_request_cost_cap_usd: Decimal = Field(
+        default=Decimal(0), ge=0, decimal_places=8, max_digits=16
+    )
     weights: tuple[int, int, int, int, int] = (35, 25, 20, 10, 10)
     resume_ref: str = ""
     tg_channels: list[int] = []
     tg_backfill: int = Field(20, ge=0, le=200)
     hh_enabled: bool = False
-    hh_token: str = ""
+    hh_token: str = Field(default="", repr=False)
     hh_pages: int = Field(2, ge=1, le=20)
     alert_dir: str = ""
     llm_daily_requests: int = Field(20, ge=0)
@@ -45,6 +55,15 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,150}", value):
             raise ValueError("Invalid model identifier")
         return value
+
+    @property
+    def request_limit(self) -> int:
+        if not self.llm_request_cost_cap_usd:
+            return self.llm_daily_requests
+        return min(
+            self.llm_daily_requests,
+            int(self.llm_daily_budget_usd // self.llm_request_cost_cap_usd),
+        )
 
     @model_validator(mode="after")
     def validate_policy(self):
@@ -62,7 +81,26 @@ class Settings(BaseSettings):
             raise ValueError("Incomplete reader credentials")
         if self.hh_enabled and not self.hh_user_agent.strip():
             raise ValueError("Set HH_USER_AGENT")
-        if not self.openai_base_url.startswith("https://"):
+        if bool(self.llm_request_cost_cap_usd) != bool(self.llm_daily_budget_usd):
+            raise ValueError("Set both daily budget and per-request ceiling")
+        if (
+            not self.candidate_countries
+            or not self.candidate_cities
+            or any(
+                not x.strip() for x in self.candidate_countries + self.candidate_cities
+            )
+        ):
+            raise ValueError("Empty geography")
+        url = urlsplit(self.openai_base_url)
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or url.port == 0
+            or any(x.isspace() for x in self.openai_base_url)
+        ):
             raise ValueError("HTTPS required")
         if self.my_chat_id is not None and self.my_chat_id <= 0:
             raise ValueError("Invalid owner ID")
@@ -81,12 +119,12 @@ class Settings(BaseSettings):
 
     # Telegram userbot (Telethon — strictly read-only)
     tg_api_id: int | None = None
-    tg_api_hash: str = ""
+    tg_api_hash: str = Field(default="", repr=False)
     tg_session_name: str = "tg_userbot"
     tg_folder_name: str = "jobs 21"
 
     # Telegram notifier bot (aiogram 3)
-    bot_token: str = ""
+    bot_token: str = Field(default="", repr=False)
     my_chat_id: int | None = None
 
     # hh.uz / api.hh.ru
@@ -99,9 +137,9 @@ class Settings(BaseSettings):
 
     # LLM settings
     llm_provider: Literal["gemini", "openai", "none"] = "none"
-    gemini_api_key: str = ""
+    gemini_api_key: str = Field(default="", repr=False)
     gemini_model: str = "gemini-2.5-flash"
-    openai_api_key: str = ""
+    openai_api_key: str = Field(default="", repr=False)
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
 
@@ -109,7 +147,7 @@ class Settings(BaseSettings):
     db_path: str = "job_radar.db"
     profile_path: str = "profile.md"
     filters_path: str = "filters.yaml"
-    log_level: str = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 
     @field_validator("tg_api_id", "my_chat_id", mode="before")
     @classmethod
