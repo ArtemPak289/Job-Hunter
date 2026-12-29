@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from src.config import Settings
 from src.filters import VacancyFilter
+from src.listings import disqualifier
 from src.models import RawVacancy
 
 
@@ -116,8 +117,10 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
         title=v.title, raw_text=v.raw_text, experience=v.experience
     )
     reject = [] if check.matched else [check.reason]
+    if reason := disqualifier(v, c):
+        reject.append(reason)
     warnings = []
-    text = v.title + " " + v.raw_text
+    text = re.sub(r"\bgo\b", "Go", v.title, flags=re.I) + " " + v.raw_text
     preferred = set(v.preferred)
     required = (set(skills(text)) - preferred) | set(v.required)
     preferred -= required
@@ -167,7 +170,9 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
         )
         else 0.5,
         1
-        if re.search("backend|бэкенд|java|golang|spring", v.title, re.IGNORECASE)
+        if re.search(
+            "backend|бэкенд|java|golang|spring|\\bgo\\b", v.title, re.IGNORECASE
+        )
         else 0.5,
         len(matched) / max(1, len(required | preferred)),
     )
@@ -188,7 +193,7 @@ def evaluate(v: RawVacancy, profile: str, filters: VacancyFilter, c: Settings) -
     if missing_preferred:
         reasons.append("Optional gaps " + ", ".join(missing_preferred))
     return dict(
-        version=2,
+        version=3,
         components=components,
         missing_preferred=missing_preferred,
         score=score,

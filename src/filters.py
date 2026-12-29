@@ -14,6 +14,8 @@ _WORD_CHAR = r"[A-Za-zА-Яа-яЁё0-9_]"
 # Explicit experience requirement patterns (deliberately exclude company age like
 # "на рынке более 10 лет"). Each pattern captures the lower bound of required years.
 _EXPERIENCE_YEAR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:tajriba|тажриба)[^\n;]{0,20}?(\d{1,2})\+?\s*(?:yil|йил)", re.I),
+    re.compile(r"(\d{1,2})\+?\s*(?:yil|йил)\w*\s+(?:tajriba|тажриба)", re.I),
     # "опыт работы от 5 лет", "опыт: 4+ года", "опыт от 1 до 3 лет"
     re.compile(
         r"(?:опыт(?:а|ом)?(?:\s+работы)?|стаж(?:\s+работы)?)"

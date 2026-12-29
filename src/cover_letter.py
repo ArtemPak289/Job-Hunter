@@ -6,12 +6,15 @@ import logging
 import random
 import re
 from abc import ABC, abstractmethod
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from src.config import Settings
+from src.listings import uzbek
 from src.matching import digest, verified_skills
 
 logger = logging.getLogger(__name__)
@@ -22,6 +25,8 @@ _LATIN_RE = re.compile("[A-Za-z]")
 
 def detect_language(title: str, raw_text: str) -> Literal["ru", "en"]:
     sample = f"{title}\n{raw_text}"
+    if uzbek(sample):
+        return "ru"
     cyr = len(_CYRILLIC_RE.findall(sample))
     lat = len(_LATIN_RE.findall(sample))
     total = cyr + lat
@@ -30,6 +35,19 @@ def detect_language(title: str, raw_text: str) -> Literal["ru", "en"]:
     if cyr >= 15 or (cyr / total) >= 0.20:
         return "ru"
     return "en"
+
+
+async def reserve_request(db, c: Settings) -> bool:
+    if not c.request_limit:
+        return False
+    day = datetime.now(ZoneInfo(c.app_timezone)).date().isoformat()
+    return bool(
+        await db.one(
+            "INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<? RETURNING requests",
+            day,
+            c.request_limit,
+        )
+    )
 
 
 class LLMProvider(ABC):
@@ -45,6 +63,7 @@ class LLMProvider(ABC):
         user_prompt: str,
         *,
         temperature: float = 0.7,
+        max_tokens: int = 320,
     ) -> str:
         """Generate plain text completion."""
 
@@ -79,13 +98,14 @@ class GeminiProvider(LLMProvider):
         user_prompt: str,
         *,
         temperature: float = 0.7,
+        max_tokens: int = 320,
     ) -> str:
         from google.genai import types
 
         config = types.GenerateContentConfig(
             system_instruction=system_prompt,
             temperature=temperature,
-            max_output_tokens=320,
+            max_output_tokens=max_tokens,
             response_mime_type="application/json",
         )
         response = await asyncio.wait_for(
@@ -122,6 +142,7 @@ class OpenAICompatibleProvider(LLMProvider):
         user_prompt: str,
         *,
         temperature: float = 0.7,
+        max_tokens: int = 320,
     ) -> str:
         url = f"{self._base_url}/chat/completions"
         headers = {
@@ -135,7 +156,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": temperature,
-            "max_tokens": 320,
+            "max_tokens": max_tokens,
         }
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             response = await client.post(url, headers=headers, json=payload)
@@ -219,7 +240,7 @@ class CoverLetterGenerator:
                     model,
                     self.provider_label,
                     c.letter_max_words,
-                    "v3",
+                    "v4",
                     match["matched"],
                 ]
             )
@@ -233,8 +254,6 @@ class CoverLetterGenerator:
     async def _compose(
         self, v, match, db, c, refresh, key, lang, profile_text, profile, model
     ):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
 
         if not refresh and (
             cached := await db.one("SELECT result FROM cache WHERE key=?", key)
@@ -246,12 +265,7 @@ class CoverLetterGenerator:
         provider = "template"
         if self.provider and evidence and c.request_limit:
             for attempt in range(2):
-                day = datetime.now(ZoneInfo(c.app_timezone)).date().isoformat()
-                if not await db.one(
-                    "INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests<? RETURNING requests",
-                    day,
-                    c.request_limit,
-                ):
+                if not await reserve_request(db, c):
                     break
                 try:
                     async with asyncio.timeout(c.request_timeout):
@@ -299,44 +313,55 @@ class CoverLetterGenerator:
 
         role = label(v.title)
         company = label(v.company)
-        stack = ", ".join(evidence[:3])
+        if role.casefold() == company.casefold() or uzbek(role):
+            role = ""
+        if not role:
+            stack_name = next((x for x in ("Java", "Go") if x in match["matched"]), "")
+            role = (
+                stack_name + ("-разработчика" if lang == "ru" else " developer")
+            ).strip(" -")
+        # Use the full verified match for profile excerpts, prioritizing the position's stack.
+        ordered = sorted(
+            match["matched"],
+            key=lambda x: (x.casefold() not in v.title.casefold(), x not in evidence),
+        )
+        stack = ", ".join([x for x in ordered if x in known][:3])
         if lang == "ru":
             intro = (
-                f"Здравствуйте! Меня интересует позиция {role or 'разработчика'}"
+                f"Здравствуйте! Меня заинтересовала вакансия «{role}»"
                 + (f" в компании {company}" if company else "")
                 + "."
             )
-            focus = (
-                f"Из моего стека для этой задачи особенно актуальны следующие технологии — {stack}."
-                if stack
-                else ""
-            )
-            body = "Хотелось бы узнать, какие задачи команда планирует поручить новому разработчику в первые месяцы. Мне интересно, как вы проектируете сервисы, проверяете изменения и принимаете решения о развитии системы. На встрече могу подробнее рассказать о своем подходе к разработке и разобрать пример задачи из вашего проекта. Буду рад обсудить ваши ожидания от кандидата и ответить на вопросы по моему резюме. Спасибо за внимание к моей кандидатуре!"
+            focus = f"Мой стек — {stack}." if stack else ""
+            body = "Буду рад обсудить задачи команды и рассказать о своём опыте."
         else:
             intro = (
-                f"Hello, I am applying for the {role or 'developer'} position"
+                f"Hello, I’m applying for the {role} position"
                 + (f" at {company}" if company else "")
                 + "."
             )
-            focus = (
-                f"My relevant technical background includes {stack}." if stack else ""
-            )
-            body = "I would like to learn which services the team owns and what you would like the new developer to deliver in the first few months. I am particularly interested in how your team reviews changes and tests interactions between services. I would welcome the chance to walk through a development problem together and discuss how I would approach it. Thank you for reviewing my application. I am available to discuss my resume and your expectations for the role."
+            focus = f"My technical background includes {stack}." if stack else ""
+            body = "I’d be happy to discuss your team’s priorities and share more about my work."
         # Only paired excerpts whose source sentence is still present in the profile.
         facts = []
         for skill, ru, en in re.findall(
             r"<!-- letter\|([^|\n]+)\|([^|\n]+)\|([^|\n]+) -->", profile_text
         ):
-            if skill in evidence and "- " + ru in profile_text.splitlines():
-                facts.append(ru if lang == "ru" else en)
+            if (
+                skill in known
+                and skill in ordered
+                and "- " + ru in profile_text.splitlines()
+            ):
+                facts.append((ordered.index(skill), ru if lang == "ru" else en))
         if facts:
-            focus += " " + facts[-1 if refresh else 0]
+            facts.sort()
+            focus += " " + facts[1 if refresh and len(facts) > 1 else 0][1]
         if refresh:
             body = (
-                "Какую задачу вы бы предложили новому коллеге в первые недели работы? "
+                "Подскажите, какие задачи будут первыми на этой позиции? Готов обсудить их на встрече."
                 if lang == "ru"
-                else "What technical problem would you like the next person on your team to tackle first? "
-            ) + body.split(". ", 1)[-1]
+                else "What would you like the new team member to tackle first? I’d be glad to discuss it in an interview."
+            )
         content = " ".join((intro, focus, body)).replace("  ", " ")
         if len(content.split()) > c.letter_max_words:
             content = (
@@ -347,7 +372,7 @@ class CoverLetterGenerator:
             lang,
             provider,
             model if provider != "template" else "",
-            "v3",
+            "v4",
             profile,
         ]
         if not refresh and (provider != "template" or not self.provider):

@@ -30,6 +30,7 @@ from telethon.tl.types import (
 )
 
 from src.config import Settings
+from src.listings import post_reason, role_line
 from src.matching import canonical
 from src.models import RawVacancy, VacancySource
 
@@ -364,7 +365,10 @@ class TGFolderListener:
 
     async def consume(self, chat, message, raw_text):
         def field(pattern):
-            m = re.search(r"(?im)^(?:" + pattern + r")\s*[:–-]\s*(.+)$", raw_text)
+            m = re.search(
+                r"(?im)^[^\w\n]*(?:" + pattern + r")[ \t]*[:–—-][ \t]*(.+)$",
+                _MARKDOWN_NOISE_RE.sub("", raw_text),
+            )
             return m[1].strip() if m else None
 
         urls = re.findall(r"https://[^\s<>]+", raw_text)
@@ -379,9 +383,25 @@ class TGFolderListener:
             key = canonical(clean)
             if key and not key.startswith("https://t.me/"):
                 jobs.setdefault(key, clean)
-        salary = field("salary|зарплата|вилка")
+        salary = field(
+            "salary|зарплата|вилка|зп|maosh|oylik(?: maosh)?|ish haqi|ойлик|маош"
+        )
         lower, upper, currency = parse_salary(salary)
         title = extract_tg_title(raw_text)
+        if not post_reason(title, raw_text):
+            title = field(
+                "вакансия|позиция|должность|role|position|lavozim|вакансия номи|лавозим"
+            ) or extract_tg_title(role_line(raw_text) or title)
+        work_format = field(
+            "format|формат(?: работы)?|work format|ish (?:turi|formati)|иш тури"
+        )
+        if not work_format:
+            mode = re.search(
+                r"\b(?:remote|hybrid|on-site|удал[её]н(?:но|ка|ная)|гибрид|masofaviy|gibrid|масофавий)\b",
+                raw_text,
+                re.I,
+            )
+            work_format = mode[0] if mode else None
         url = build_tg_message_url(chat, int(message.id))
         external_id = f"{chat.chat_id}:{message.id}"
 
@@ -389,13 +409,15 @@ class TGFolderListener:
             source=VacancySource.TG,
             external_id=external_id,
             title=title,
-            company=field("company|компания") or "",
-            location=field("location|город|локация"),
+            company=field("company|компания|работодатель|kompaniya|tashkilot|ташкилот")
+            or "",
+            location=field("location|город|локация|manzil|hudud|shahar|манзил|ҳудуд"),
+            post_links=list(jobs.values()) if len(jobs) > 1 else [],
             application_url=next(iter(jobs.values())) if len(jobs) == 1 else None,
             salary_min=lower,
             salary_max=upper,
             currency=currency,
-            work_format=field("format|формат|work format"),
+            work_format=work_format,
             seniority=field("level|уровень|грейд"),
             published=message.date.isoformat(),
             salary=salary,

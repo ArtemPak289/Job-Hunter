@@ -50,6 +50,29 @@ class VacancyPipeline:
         COMMIT;
         """)
 
+        # Re-score prior unsent/sent recommendations once on a matcher upgrade.
+        # Leave owner edits, submitted jobs and notification history intact.
+        profile = self.gen.load_profile()
+        if profile:
+            for row in await self.db.rows(
+                """SELECT w.id,w.raw FROM workflow w JOIN applications a USING(id)
+                WHERE phase='done' AND evaluation->>'version'<3
+                AND a.status='PENDING_APPROVAL'"""
+            ):
+                match = evaluate(
+                    RawVacancy(**json.loads(row["raw"])), profile, self.filters, self.c
+                )
+                if match["score"] < 60:
+                    await self.db.conn.execute(
+                        "UPDATE workflow SET evaluation=?,phase='filtered',delivery='idle' WHERE id=?",
+                        (json.dumps(match), row["id"]),
+                    )
+                else:
+                    await self.db.conn.execute(
+                        "UPDATE workflow SET evaluation=? WHERE id=?",
+                        (json.dumps(match), row["id"]),
+                    )
+
     async def enqueue(self, raw: RawVacancy) -> int | None:
         """Sources may acknowledge a checkpoint after this returns, even if LLM or bot is offline."""
         if not raw.external_id.strip() or not raw.title.strip():
@@ -86,6 +109,7 @@ class VacancyPipeline:
                 return None
             i = row["id"]
             old = json.loads(row["raw"])
+            old.setdefault("post_links", [])
             # A Telegram repost cannot replace authoritative HH data. Allow the
             # reverse to enrich an earlier Telegram-only discovery.
             same = old["source"] == raw.source and old["external_id"] == raw.external_id
