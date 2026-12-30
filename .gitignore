@@ -50,3 +50,4 @@ debug/
 *.session
 *.sqlite3*
 *.db.lock
+vacancies*.html

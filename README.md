@@ -38,3 +38,9 @@ Stop with Ctrl+C. Use `uv run --locked python -m src.health` in another terminal
 - Для узбекских сообщений бот запрашивает перевод у Telegram. В карточке виден отрывок, полный текст открывается кнопкой «Перевод» или командой `/translate 12`. Для вакансий HH и LinkedIn и запасного перевода Telegram можно включить передачу текста модели. Прочитай [условия подключения](docs/INTEGRATIONS.md) перед включением.
 
 See [integrations](docs/INTEGRATIONS.md), [deployment](docs/DEPLOYMENT.md), [security](docs/SECURITY.md), [architecture](docs/ARCHITECTURE.md), [recovery](docs/RUNBOOK.md) and [release evidence](docs/RELEASE_READINESS.md).
+
+## Локальная доска вакансий
+
+В каталоге проекта запустите `uv run --locked python -m scripts.board job_radar.db ~/vacancies.html` с путём к своей рабочей базе. Откройте файл в браузере. Это приватный снимок последних 300 вакансий с поиском, сортировкой и фильтрами. Лимит задаётся через `--limit` от 1 до 1000. Оценка отражает совпадение с профилем. Чтобы увидеть подробности, скопируйте команду /card из строки и отправьте её своему боту в личном чате.
+
+Экспорт работает без сервера, не меняет базу и не отправляет отклики. Для обновления выберите новое имя файла. Не публикуйте снимок и не добавляйте его в Git. В нём остаются названия вакансий, компаний, статусы и навыки.

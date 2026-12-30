@@ -31,3 +31,9 @@ The updated suite passed 199 tests with no skips, 88.30% overall coverage and 91
 
 ## Contact and clipboard update
 245 tests passed without skips, 89.17% across src and 91% across the three critical modules together. Locked sync, Ruff, formatting, mypy, import and restart smoke, both Compose configuration checks, isolated Docker build, worker health and shutdown passed. The image produced a native copy_text payload without callback_data. No production Telegram chat or HH credentials were used. In a supported client, open /card with an existing ID, inspect the original link in «Описание» and paste the copied text into an unsent draft. See [integration limits](INTEGRATIONS.md).
+
+### Optional local board
+
+Run `uv run --locked python -m scripts.board job_radar.db ~/vacancies.html` from a checkout with the locked environment, substituting the actual database path. Open the HTML file locally and keep it private. The export does not require bot credentials, deployment, a new worker, or a schema change. Existing deployment and account setup still apply to the primary Telegram interface. The board has no application or contact action.
+
+Local Python 3.12 verification passed with 247 tests, 89.10% statement coverage and 91% for the three critical modules combined. Ruff checks and formatting, mypy, restart smoke test, and local and Azure Compose configuration checks passed. Tested search and filters in Chromium with synthetic rows. Live provider credentials, Telegram delivery, real applications, cloud provisioning and production deployment were outside this check.

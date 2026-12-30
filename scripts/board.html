@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+  />
+  <title>Job Hunter · Вакансии</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      background: #f3f4fa;
+      color: #1b2136;
+      font: 16px/1.45 system-ui;
+      margin: 0 auto;
+      width: min(1060px, 91%);
+    }
+    header,
+    nav,
+    summary,
+    .heading {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    header {
+      height: 84px;
+      border-bottom: 1px solid #d7d9e3;
+      font-size: 22px;
+      font-weight: bold;
+      letter-spacing: -1px;
+    }
+    header i {
+      padding: 6px 12px;
+      background: #324fee;
+      color: white;
+      font-style: normal;
+      border-radius: 12px;
+    }
+    header small {
+      margin-left: auto;
+      letter-spacing: 0;
+    }
+    h1 {
+      font-size: clamp(34px, 5vw, 56px);
+      margin: 34px 0 0;
+      letter-spacing: -0.05em;
+    }
+    .heading {
+      justify-content: space-between;
+    }
+    .heading p {
+      color: #616880;
+      margin: 4px 0 30px;
+    }
+    nav {
+      flex-wrap: wrap;
+      margin-bottom: 22px;
+      gap: 6px;
+    }
+    button,
+    input,
+    select {
+      border: none;
+      border-radius: 12px;
+      background: white;
+      padding: 13px 17px;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    button[aria-pressed="true"] {
+      background: #233ed2;
+      color: white;
+    }
+    button:hover {
+      box-shadow: inset 0 0 0 1px #4659df;
+    }
+    input {
+      margin-left: auto;
+      cursor: text;
+    }
+    main {
+      background: white;
+      border-radius: 20px;
+      overflow: hidden;
+    }
+    details + details {
+      border-top: 1px solid #eceef6;
+    }
+    summary {
+      padding: 22px;
+      cursor: pointer;
+      display: grid;
+      grid-template-columns: 46px 1fr 22% 115px 58px;
+      overflow-wrap: anywhere;
+    }
+    summary::-webkit-details-marker {
+      display: none;
+    }
+    summary:hover,
+    details[open] {
+      background: #fafaff;
+    }
+    small,
+    time {
+      font-size: 14px;
+      display: block;
+      font-weight: 400;
+      color: #616880;
+    }
+    b {
+      font-size: 17px;
+      letter-spacing: -0.4px;
+    }
+    strong,
+    .icon {
+      font-size: 18px;
+      text-align: center;
+      background: #eef0ff;
+      border-radius: 13px;
+      padding: 10px 4px;
+      color: #233cc5;
+    }
+    .icon {
+      background: #ffdfb7;
+      color: #573b29;
+      font-weight: 700;
+    }
+    details:nth-child(3n) .icon {
+      background: #d9f2ea;
+      color: #2a6639;
+    }
+    details:nth-child(3n + 2) .icon {
+      background: #e8dcfd;
+      color: #6235a8;
+    }
+    .stage {
+      font-size: 14px;
+    }
+    .high strong {
+      background: #d5f7ea;
+      color: #096847;
+    }
+    section {
+      padding: 0 25px 22px 84px;
+      font-size: 15px;
+    }
+    code {
+      background: #e5eaff;
+      padding: 5px;
+      user-select: all;
+    }
+    footer {
+      color: #626a82;
+      margin: 22px 0;
+      font-size: 14px;
+    }
+    #empty {
+      padding: 35px;
+      text-align: center;
+    }
+    @media (max-width: 820px) {
+      input {
+        order: -1;
+        width: 100%;
+      }
+      nav > * {
+        flex: 1;
+        padding: 12px 9px;
+        font-size: 14px;
+      }
+      nav input {
+        flex: auto;
+      }
+      summary {
+        grid-template-columns: 36px 1fr 42px;
+        padding: 15px;
+        gap: 6px 12px;
+      }
+      .stage {
+        grid-row: 2;
+        grid-column: 2;
+      }
+      strong {
+        grid-row: 1;
+        grid-column: 3;
+      }
+      time {
+        display: none;
+      }
+      section {
+        padding: 0 20px 20px;
+      }
+      .heading p {
+        font-size: 14px;
+      }
+      .heading {
+        align-items: start;
+        flex-direction: column;
+        margin-bottom: 12px;
+        gap: 0;
+      }
+      .heading p {
+        margin-bottom: 10px;
+      }
+      header {
+        font-size: 18px;
+        gap: 8px;
+      }
+      header small {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <header><i>J</i> Job Hunter <small>Локальная копия</small></header>
+  <div class="heading">
+    <div>
+      <h1>Мои вакансии</h1>
+      <p>Откройте строку, чтобы посмотреть навыки и номер карточки.</p>
+    </div>
+    <span id="total" role="status"></span>
+  </div>
+  <nav aria-label="Фильтры">
+    <button aria-pressed="true">Все</button
+    ><button aria-pressed="false">От 75</button
+    ><button aria-pressed="false">Сохранённые</button>
+    <input type="search" placeholder="Роль или компания" aria-label="Поиск" />
+    <select aria-label="Сортировка">
+      <option>Сначала новые</option>
+      <option>По совпадению</option>
+    </select>
+  </nav>
+  <main>
+    <!--cards-->
+    <div id="empty" hidden>Нет подходящих вакансий</div>
+  </main>
+  <footer>
+    Баллы отражают совпадение с профилем. Дата добавления указана по UTC.
+    Управление откликами остаётся в Telegram.
+  </footer>
+  <script>
+    const items = [...document.querySelectorAll("details")],
+      buttons = [...document.querySelectorAll("button")];
+    const input = document.querySelector("input"),
+      order = document.querySelector("select");
+    function show() {
+      const mode = buttons.findIndex(
+        (b) => b.getAttribute("aria-pressed") === "true",
+      );
+      const query = input.value.toLowerCase().trim();
+      let count = 0;
+      for (const row of items) {
+        const matches = row
+          .querySelector("summary")
+          .textContent.toLowerCase()
+          .includes(query);
+        row.hidden =
+          !matches ||
+          (mode === 1 && +row.dataset.score < 75) ||
+          (mode === 2 && row.dataset.saved !== "1");
+        if (!row.hidden) count++;
+      }
+      document.querySelector("#total").textContent =
+        "Показано " + count + " из " + items.length;
+      document.querySelector("#empty").hidden = !!count;
+    }
+    for (const row of items)
+      row.classList.toggle("high", +row.dataset.score >= 75);
+    for (const btn of buttons)
+      btn.onclick = () => {
+        for (const b of buttons)
+          b.setAttribute("aria-pressed", String(b === btn));
+        show();
+      };
+    order.onchange = () => {
+      const sorted = order.selectedIndex
+        ? [...items].sort((a, b) => b.dataset.score - a.dataset.score)
+        : items;
+      document.querySelector("main").prepend(...sorted);
+    };
+    input.oninput = show;
+    show();
+  </script>
+</html>

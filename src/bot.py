@@ -195,7 +195,7 @@ class JobRadarBot:
         rows = await self.db.rows(
             """SELECT v.id,v.title,w.evaluation->>'score' score,coalesce(stage,a.status,'') progress
                FROM vacancies v JOIN workflow w USING(id) LEFT JOIN applications a USING(id)
-               WHERE instr(casefold(v.title||' '||v.company),?1)>0
+               WHERE (?1='' OR instr(casefold(v.title||' '||v.company),?1)>0)
                AND CASE ?2
                WHEN '/applications' THEN a.submitted IS NOT NULL OR a.status IN ('UNKNOWN','REQUIRES_MANUAL_ACTION','ALREADY_APPLIED','FAILED')
                     OR (w.phase='done' AND a.status IN ('PENDING_APPROVAL','APPROVED') AND v.status!='skipped')

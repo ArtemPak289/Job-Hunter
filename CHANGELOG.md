@@ -27,3 +27,5 @@
 ## Vacancy contacts and clipboard
 - Show published application contacts on Telegram cards and canonical source links above the original description.
 - Copy new letters in one tap. Keep long existing drafts intact with ordered copy buttons and keep /letter as an explicit full-text request.
+
+- Added a private, read-only vacancy snapshot and bypassed Unicode query folding on empty Telegram searches.
