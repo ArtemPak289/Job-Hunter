@@ -37,3 +37,7 @@ The updated suite passed 199 tests with no skips, 88.30% overall coverage and 91
 Run `uv run --locked python -m scripts.board job_radar.db ~/vacancies.html` from a checkout with the locked environment, substituting the actual database path. Open the HTML file locally and keep it private. The export does not require bot credentials, deployment, a new worker, or a schema change. Existing deployment and account setup still apply to the primary Telegram interface. The board has no application or contact action.
 
 Local Python 3.12 verification passed with 247 tests, 89.10% statement coverage and 91% for the three critical modules combined. Ruff checks and formatting, mypy, restart smoke test, and local and Azure Compose configuration checks passed. Tested search and filters in Chromium with synthetic rows. Live provider credentials, Telegram delivery, real applications, cloud provisioning and production deployment were outside this check.
+
+### Telegram channel scan
+
+After deploying, compare /channels with the explicitly selected groups and channels. Use /sync_folder to refresh membership, then check timestamps after the next history scan. Investigate any repeated errors in /channels and check /sources for rate limits or session failures. No migration or second worker needed. Tests use simulated Telegram responses. The deployment's actual channel permissions and recent activity require the owner's session.

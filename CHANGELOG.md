@@ -29,3 +29,6 @@
 - Copy new letters in one tap. Keep long existing drafts intact with ordered copy buttons and keep /letter as an explicit full-text request.
 
 - Added a private, read-only vacancy snapshot and bypassed Unicode query folding on empty Telegram searches.
+
+## Telegram folder coverage
+- Keep explicit peers when title resolution fails, refresh membership periodically, isolate history failures and resume fairly after Telegram rate limits. Added owner-only /channels diagnostics.
