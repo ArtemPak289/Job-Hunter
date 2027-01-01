@@ -47,3 +47,8 @@
 - Final local checks passed. 245 tests without skips, 89.17% src coverage, 91% combined core coverage. Locked install, Ruff lint and format, mypy, smoke, both Compose configurations and an isolated Docker build with synthetic runtime, health check, clipboard payload inspection and shutdown succeeded. Updated the README, security, integration, blocker and readiness notes. Next verify the follow-up PR checks. After merge, update and restart the active worker, open /card and verify the clipboard in an unsent draft. No real employers contacted.
 
 - Added the optional local board. No migrations, platform requests or new dependencies. The worker and Telegram remain authoritative.
+
+## Telegram coverage
+- Reproduced risk in code review. Missing metadata discarded a selected peer until another sync. Telegram RPC failures and message processing errors could interrupt the remaining history scan. Plan to preserve selected IDs, isolate failures, refresh membership and expose owner diagnostics. No live session access.
+- Added batch title lookup with individual fallback, retained selected input peers, periodic membership refresh, isolated history reads, normal interval retries, fair resume after rate limits and /channels. Ran 15 baseline source tests, then 251 tests and restart smoke. Added batch fallback coverage and reran 19 targeted tests. No Azure account or production session accessed.
+- Final locked run passed 252 tests with 89.72% source coverage and 91% combined core coverage. Ruff and mypy passed. Next check CI and verify /channels after rollout.

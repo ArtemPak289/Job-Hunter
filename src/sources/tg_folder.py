@@ -15,10 +15,12 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from typing import Any
 
 from telethon import TelegramClient, events, utils
+from telethon.errors import FloodError, UnauthorizedError
 from telethon.tl.functions.messages import GetDialogFiltersRequest, TranslateTextRequest
 from telethon.tl.types import (
     Channel,
@@ -44,12 +46,25 @@ _MARKDOWN_NOISE_RE = re.compile(r"[*_`~]+")
 _LEADING_DECOR_RE = re.compile(r"^[\s#🔥🚀💼👨‍💻🧑‍💻📌⚡️📢⭐️✅❗•\-—]+")
 
 
+class PartialScanError(LookupError):
+    """Retry unavailable chats at the regular scan interval."""
+
+
+@dataclass(slots=True)
+class HistoryCheck:
+    at: datetime
+    posts: int
+    error: str = ""
+
+
 @dataclass(slots=True)
 class MonitoredChat:
     chat_id: int  # Telethon marked chat_id (matches event.chat_id)
     title: str
     username: str | None = None
     is_channel: bool = True
+    peer: Any = field(default=None, repr=False)
+    metadata_error: str = ""
 
     @property
     def display_name(self) -> str:
@@ -95,6 +110,8 @@ def _peer_chat_id(peer: Any) -> int | None:
 async def resolve_folder_peers(
     client: TelegramClient,
     folder_name: str,
+    extra: tuple[int, ...] = (),
+    cached: dict[int, MonitoredChat] | None = None,
 ) -> tuple[list[MonitoredChat], list[str]]:
     """Find a folder by name and resolve its channels/group chats.
 
@@ -119,7 +136,6 @@ async def resolve_folder_peers(
             folder_name,
             ", ".join(available_names) if available_names else "(none)",
         )
-        return [], available_names
 
     # Collect include_peers + pinned_peers, excluding exclude_peers
     excluded_ids: set[int] = set()
@@ -138,32 +154,63 @@ async def resolve_folder_peers(
             seen_ids.add(cid)
             candidate_peers.append((cid, peer))
 
+    for cid in extra:
+        if cid < 0 and cid not in seen_ids and cid not in excluded_ids:
+            seen_ids.add(cid)
+            candidate_peers.append((cid, cid))
+
+    # Resolve channel names in one Telegram request for typical large folders.
+    # If Telegram rejects the batch, isolate the inaccessible peer below.
+    cached = cached or {}
+    channels = [
+        peer
+        for cid, peer in candidate_peers
+        if isinstance(peer, InputPeerChannel)
+        and (cid not in cached or cached[cid].metadata_error)
+    ]
+    names: dict[int, Channel] = {}
+    if len(channels) > 1:
+        try:
+            names = {
+                utils.get_peer_id(item): item
+                for item in await client.get_entity(channels)
+                if isinstance(item, Channel)
+            }
+        except (FloodError, UnauthorizedError):
+            raise
+        except Exception:
+            logger.warning("Telegram channel batch unavailable, resolving individually")
+
     monitored: list[MonitoredChat] = []
     for chat_id, peer in candidate_peers:
-        try:
-            entity = await client.get_entity(peer)
-        except Exception as exc:
-            logger.warning("Could not resolve Telegram peer %s: %s", chat_id, exc)
+        previous = cached.get(chat_id)
+        if previous and not previous.metadata_error:
+            monitored.append(replace(previous, peer=peer))
             continue
-        if isinstance(entity, Channel):
+        # The folder already supplies the marked ID and an input peer.
+        # A title lookup is optional for history and event matching.
+        try:
+            entity = names.get(chat_id) or await client.get_entity(peer)
+            if not isinstance(entity, (Channel, Chat)):
+                raise LookupError()
+        except (FloodError, UnauthorizedError):
+            raise
+        except Exception as exc:
             monitored.append(
                 MonitoredChat(
-                    chat_id=utils.get_peer_id(entity),
-                    title=getattr(entity, "title", str(chat_id)),
-                    username=getattr(entity, "username", None),
-                    is_channel=bool(getattr(entity, "broadcast", False)),
+                    chat_id, str(chat_id), peer=peer, metadata_error=type(exc).__name__
                 )
             )
-        elif isinstance(entity, Chat):
+        else:
             monitored.append(
                 MonitoredChat(
-                    chat_id=utils.get_peer_id(entity),
-                    title=getattr(entity, "title", str(chat_id)),
-                    username=None,
-                    is_channel=False,
+                    chat_id,
+                    entity.title,
+                    getattr(entity, "username", None),
+                    bool(getattr(entity, "broadcast", False)),
+                    peer,
                 )
             )
-
     if isinstance(target_filter, DialogFilter):
         logger.info(
             "Resolved Telegram folder %r: %d channel(s)/chat(s).",
@@ -249,6 +296,10 @@ class TGFolderListener:
         self, settings: Settings, on_vacancy: VacancyCallback, db=None
     ) -> None:
         self._translate_after = 0.0
+        self._sync_lock = asyncio.Lock()
+        self._refresh_at: float | None = None
+        self._resume_id: int | None = None
+        self.checks: dict[int, HistoryCheck] = {}
         self.db = db
         self.settings = settings
         self.on_vacancy = on_vacancy
@@ -280,6 +331,7 @@ class TGFolderListener:
             self.settings.tg_api_id,
             self.settings.tg_api_hash,
             sequential_updates=True,
+            flood_sleep_threshold=0,
         )
         self._client = client
 
@@ -313,25 +365,22 @@ class TGFolderListener:
             self.monitored_count,
         )
 
-    async def sync_folder(self) -> list[MonitoredChat]:
-        if self._client is None or not self.authorized:
-            return []
-        chats, _ = await resolve_folder_peers(
-            self._client,
-            self.settings.tg_folder_name,
-        )
-        for channel in self.settings.tg_channels:
-            if channel >= 0:
-                continue
-            entity = await self._client.get_entity(channel)
-            if isinstance(entity, (Channel, Chat)):
-                chats.append(
-                    MonitoredChat(
-                        channel, entity.title, getattr(entity, "username", None)
-                    )
-                )
-        self._monitored_chats = {chat.chat_id: chat for chat in chats}
-        return chats
+    async def sync_folder(self, *, automatic: bool = False) -> list[MonitoredChat]:
+        async with self._sync_lock:
+            if self._client is None or not self.authorized:
+                return []
+            chats, _ = await resolve_folder_peers(
+                self._client,
+                self.settings.tg_folder_name,
+                tuple(self.settings.tg_channels),
+                self._monitored_chats if automatic else None,
+            )
+            self._monitored_chats = {chat.chat_id: chat for chat in chats}
+            self.checks = {
+                k: v for k, v in self.checks.items() if k in self._monitored_chats
+            }
+            self._refresh_at = time.monotonic() + 900
+            return chats
 
     async def _handle_new_message(self, event: events.NewMessage.Event) -> None:
         chat_id = event.chat_id
@@ -358,36 +407,64 @@ class TGFolderListener:
             await self.start()
         if self._client is None or not self.authorized:
             raise PermissionError()
-        if not self.monitored_chats:
-            await self.sync_folder()
-            if not self.monitored_chats:
+        if not self.monitored_count or (
+            self._refresh_at is not None and time.monotonic() >= self._refresh_at
+        ):
+            await self.sync_folder(automatic=True)
+            if not self.monitored_count:
                 raise LookupError("Empty folder")
         if not self.settings.tg_backfill:
             return
+        chats = self.monitored_chats
+        start = next(
+            (i for i, c in enumerate(chats) if c.chat_id == self._resume_id), 0
+        )
+        chats = chats[start:] + chats[:start]
         failed = False
-        for chat in self.monitored_chats:
-            checkpoint = int(await self.db.value(f"tg:{chat.chat_id}", "0"))
-            try:
-                # Start with a bounded recent window. After that, always page
-                # forward from the checkpoint so a burst cannot skip messages.
-                async with asyncio.timeout(self.settings.request_timeout):
-                    messages = await self._client.get_messages(
-                        chat.chat_id,
-                        limit=self.settings.tg_backfill,
-                        min_id=checkpoint,
-                        reverse=checkpoint > 0,
-                    )
-            except (ValueError, PermissionError, TimeoutError):
-                failed = True
+        for index, chat in enumerate(chats):
+            if chat.chat_id not in self._monitored_chats:
                 continue
-            for msg in sorted(messages, key=lambda m: m.id):
-                if msg.id <= checkpoint:
-                    continue
-                if msg.raw_text and not msg.out:
-                    await self.consume(chat, msg, msg.raw_text.strip())
-                await self.db.put(f"tg:{chat.chat_id}", str(msg.id))
+            check = HistoryCheck(datetime.now(UTC), 0)
+            try:
+                await self._read_history(chat, check)
+            except UnauthorizedError:
+                self.authorized = False
+                raise
+            except FloodError as exc:
+                check.error = type(exc).__name__
+                self.checks[chat.chat_id] = check
+                # The supervisor waits before resuming. Avoid starving the tail.
+                self._resume_id = chats[(index + 1) % len(chats)].chat_id
+                raise
+            except Exception as exc:
+                check.error = type(exc).__name__
+                failed = True
+            if chat.chat_id in self._monitored_chats:
+                self.checks[chat.chat_id] = check
+        self._resume_id = None
         if failed:
-            raise LookupError("Some Telegram chats are unavailable")
+            raise PartialScanError("Some Telegram chats are unavailable")
+
+    async def _read_history(self, chat: MonitoredChat, check: HistoryCheck) -> None:
+        assert self._client is not None
+        key = f"tg:{chat.chat_id}"
+        checkpoint = int(await self.db.value(key, "0"))
+        async with asyncio.timeout(self.settings.request_timeout):
+            messages = await self._client.get_messages(
+                chat.peer or chat.chat_id,
+                limit=self.settings.tg_backfill,
+                min_id=checkpoint,
+                reverse=checkpoint > 0,
+            )
+        for msg in sorted(messages, key=lambda m: m.id):
+            if chat.chat_id not in self._monitored_chats:
+                return
+            if msg.id <= checkpoint:
+                continue
+            if msg.raw_text and not msg.out:
+                await self.consume(chat, msg, msg.raw_text.strip())
+            await self.db.put(key, str(msg.id))
+            check.posts += 1
 
     async def consume(self, chat, message, raw_text):
         def field(pattern):
@@ -498,3 +575,4 @@ class TGFolderListener:
         self.authorized = False
         self._handler_registered = False
         self._monitored_chats.clear()
+        self.checks.clear()

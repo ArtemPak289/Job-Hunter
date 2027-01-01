@@ -469,3 +469,28 @@ async def test_legacy_keyboard_upgrades_in_place_only_for_owner_and_current_vers
     await bot.action(q)
     assert "/card 1" in q.answer.call_args.args[0]
     bot.send.assert_not_called()
+
+
+async def test_channel_report_owner_only(pipe, bot):
+    from datetime import UTC
+
+    from src.sources.tg_folder import HistoryCheck, MonitoredChat, TGFolderListener
+
+    pipe.c.tg_api_id = 1
+    pipe.c.tg_api_hash = "test"
+    bot.tg = TGFolderListener(pipe.c, pipe.enqueue, pipe.db)
+    bot.tg.authorized = True
+    bot.tg._monitored_chats = {-i: MonitoredChat(-i, f"Jobs {i}") for i in range(1, 4)}
+    bot.tg.checks = {
+        -1: HistoryCheck(datetime.now(UTC), 0),
+        -2: HistoryCheck(datetime.now(UTC), 0, "ChannelPrivateError"),
+    }
+    await bot.command(message("/channels", user=11))
+    bot.send.assert_not_awaited()
+    await bot.command(message("/channels"))
+    report = bot.send.await_args.args[0]
+    assert "Успешно · 1 · Ошибок · 1 · В очереди · 1" in report
+    assert "Jobs 1" in report and "+0" in report and "ChannelPrivateError" in report
+    pipe.c.tg_backfill = 0
+    await bot.command(message("/channels"))
+    assert "отключена" in bot.send.await_args.args[0]
