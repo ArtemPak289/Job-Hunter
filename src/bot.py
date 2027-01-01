@@ -439,6 +439,41 @@ class JobRadarBot:
             (str(int(now.timestamp()) + 1), day),
         )
 
+    def channel_report(self):
+        if not self.tg.authorized:
+            return "Нет подключения к Telegram. Проверь /sources."
+        chats = self.tg.monitored_chats
+        rows = []
+        ok = errors = 0
+        for chat in chats:
+            name = " ".join(chat.title.split())[:55]
+            if chat.metadata_error:
+                name += f" (нет названия · {chat.metadata_error})"
+            check = self.tg.checks.get(chat.chat_id)
+            if not self.c.tg_backfill:
+                rows.append(f"📡 {name}")
+            elif check is None:
+                rows.append(f"⏳ {name} · ожидает проверки")
+            else:
+                stamp = local_time(check.at.isoformat(), self.c.app_timezone)
+                if check.error:
+                    errors += 1
+                    rows.append(f"⚠️ {name} · {stamp} · {check.error}")
+                else:
+                    ok += 1
+                    rows.append(f"✅ {name} · {stamp} · +{check.posts}")
+        header = [f"Каналов и групп · {len(chats)}"]
+        if self.c.tg_backfill:
+            header.extend(
+                [
+                    f"Успешно · {ok} · Ошибок · {errors} · В очереди · {len(chats) - ok - errors}",
+                    "Последняя проверка истории каждого чата. +N — сообщений до фильтра вакансий.",
+                ]
+            )
+        else:
+            header.append("Только новые события. Проверка истории отключена.")
+        return "\n".join([*header, "", *rows, "", "/sync_folder · /sources"])
+
     async def health(self):
         labels = {
             "HEALTHY": "🟢 работает",
@@ -459,6 +494,8 @@ class JobRadarBot:
             lines.append(
                 f"{SOURCES.get(name, name)} · {labels.get(state, state)}{suffix}"
             )
+        if self.tg and self.c.tg_enabled:
+            lines.append(f"Каналов и групп · {self.tg.monitored_count} · /channels")
         if self.c.icloud_enabled:
             mail = await self.db.value("icloud:last_result", "Ожидаю первую проверку")
             lines.append("📬 iCloud · " + mail)
@@ -512,9 +549,11 @@ class JobRadarBot:
             return await self.send(await self.health())
         if cmd == "/stats":
             return await self.send(await self.stats())
-        if cmd == "/sync_folder":
+        if cmd in {"/sync_folder", "/channels"}:
             if not self.tg or not self.c.tg_enabled:
                 return await self.send("Чтение Telegram выключено.")
+            if cmd == "/channels":
+                return await self.send(self.channel_report())
             try:
                 async with asyncio.timeout(self.c.request_timeout):
                     count = len(await self.tg.sync_folder())
@@ -522,7 +561,7 @@ class JobRadarBot:
                 return await self.send(
                     f"Не удалось обновить папку · {type(exc).__name__}"
                 )
-            return await self.send(f"Каналов и чатов в списке · {count}")
+            return await self.send(f"Каналов и чатов в списке · {count} · /channels")
         if cmd == "/export":
             buf = io.StringIO()
             writer = csv.writer(buf)
