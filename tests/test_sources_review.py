@@ -189,3 +189,103 @@ def test_plain_part_used_when_html_is_tracking_only():
     )
     (job,) = parse_mail(m.as_bytes())
     assert job.external_id == "123" and "tracking" not in job.raw_text
+
+
+async def test_history_scan_isolates_private_channel_and_retries(pipe):
+    from telethon.errors import ChannelPrivateError
+
+    from src.sources.tg_folder import PartialScanError
+
+    tg = TGFolderListener(pipe.c, AsyncMock(), pipe.db)
+    tg._monitored_chats = {-i: MonitoredChat(-i, str(i)) for i in range(1, 41)}
+    tg.authorized = True
+    await pipe.db.put("tg:-20", "5")
+    blocked = True
+
+    async def messages(chat, *, min_id, **kwargs):
+        if chat == -20 and blocked:
+            raise ChannelPrivateError(request=None)
+        return [message(6)] if min_id < 6 else []
+
+    tg._client = SimpleNamespace(is_connected=lambda: True, get_messages=messages)
+    with pytest.raises(PartialScanError):
+        await tg.poll_once()
+    assert len(tg.checks) == 40
+    assert tg.checks[-20].error == "ChannelPrivateError"
+    assert await pipe.db.value("tg:-20") == "5"
+    assert await pipe.db.value("tg:-40") == "6"
+    assert tg.on_vacancy.await_count == 39
+    blocked = False
+    await tg.poll_once()
+    assert tg.on_vacancy.await_count == 40
+    assert tg.checks[-40].posts == 0
+    assert not tg.checks[-20].error
+    assert await pipe.db.value("tg:-20") == "6"
+
+
+async def test_history_wait_stops_then_resumes_fairly(pipe):
+    from telethon.errors import FloodWaitError
+
+    from src.main import classify
+
+    tg = TGFolderListener(pipe.c, AsyncMock(), pipe.db)
+    tg._monitored_chats = {-i: MonitoredChat(-i, str(i)) for i in range(1, 4)}
+    tg.authorized = True
+    history = AsyncMock(side_effect=[[], FloodWaitError(None, capture=200), [], [], []])
+    tg._client = SimpleNamespace(is_connected=lambda: True, get_messages=history)
+    with pytest.raises(FloodWaitError) as err:
+        await tg.poll_once()
+    assert classify(err.value) == "RATE_LIMITED"
+    assert history.await_count == 2
+    await tg.poll_once()
+    assert [c.args[0] for c in history.await_args_list] == [-1, -2, -3, -1, -2]
+
+
+async def test_metadata_failure_keeps_peer_and_refreshes_membership(pipe):
+    from unittest.mock import Mock
+
+    from telethon.tl.types import InputPeerChannel, InputPeerChat, InputPeerUser
+
+    peer = InputPeerChannel(1, 12345)
+    folder = SimpleNamespace(
+        title=pipe.c.tg_folder_name,
+        pinned_peers=[peer],
+        include_peers=[peer, InputPeerUser(9, 0)],
+        exclude_peers=[],
+    )
+    client = AsyncMock(return_value=[folder])
+    client.is_connected = Mock(return_value=True)
+    client.get_entity.side_effect = ValueError("private error")
+    client.get_messages.return_value = []
+    tg = TGFolderListener(pipe.c, AsyncMock(), pipe.db)
+    tg.authorized = True
+    tg._client = client
+    await tg.poll_once()
+    assert tg.monitored_count == 1
+    assert client.get_messages.await_args.args == (peer,)
+    assert "12345" not in repr(tg.monitored_chats)
+    assert tg.monitored_chats[0].metadata_error == "ValueError"
+    folder.pinned_peers = []
+    folder.include_peers = [InputPeerChat(3)]
+    tg._refresh_at = 0
+    await tg.poll_once()
+    assert list(tg.checks) == [-3]
+
+
+async def test_folder_batches_channel_titles_and_isolates_bad_batch():
+    from telethon.tl.types import Channel, ChatPhotoEmpty, InputPeerChannel
+
+    from src.sources.tg_folder import resolve_folder_peers
+
+    peers = [InputPeerChannel(i, 123) for i in range(1, 41)]
+    folder = SimpleNamespace(title="Jobs", include_peers=peers)
+    client = AsyncMock(return_value=[folder])
+    entities = [Channel(i, f"Jobs {i}", ChatPhotoEmpty(), None) for i in range(1, 41)]
+    client.get_entity.return_value = entities[::-1]
+    chats, _ = await resolve_folder_peers(client, "Jobs")
+    assert [chat.title for chat in chats] == [e.title for e in entities]
+    client.get_entity.assert_awaited_once_with(peers)
+    client.get_entity.side_effect = [ValueError(), ValueError(), *entities[1:]]
+    chats, _ = await resolve_folder_peers(client, "Jobs")
+    assert len(chats) == 40 and chats[0].metadata_error == "ValueError"
+    assert chats[-1].title == "Jobs 40"

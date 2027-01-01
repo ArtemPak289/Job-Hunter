@@ -16,6 +16,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import httpx
+from telethon.errors import FloodError, UnauthorizedError
 
 from src.bot import JobRadarBot
 from src.config import load_settings
@@ -27,7 +28,7 @@ from src.sources.apple_mail import AppleMail
 from src.sources.hh_poller import HHPoller
 from src.sources.icloud import ICloudAlerts
 from src.sources.linkedin_alerts import Alerts
-from src.sources.tg_folder import TGFolderListener
+from src.sources.tg_folder import PartialScanError, TGFolderListener
 
 correlation = ContextVar("correlation", default="startup")
 
@@ -69,11 +70,11 @@ def classify(e):
     code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
     if (
         code in (401, 403)
-        or isinstance(e, PermissionError)
+        or isinstance(e, (PermissionError, UnauthorizedError))
         or "Unauthorized" in type(e).__name__
     ):
         return "AUTH_REQUIRED"
-    if code == 429 or "FloodWait" in type(e).__name__ or hasattr(e, "retry_after"):
+    if code == 429 or isinstance(e, FloodError) or hasattr(e, "retry_after"):
         return "RATE_LIMITED"
     if isinstance(e, (TimeoutError, httpx.TransportError)):
         return "UNAVAILABLE"
@@ -99,6 +100,7 @@ async def supervise(db, name, operation, interval):
             delay = min(interval, 2 ** min(8, failures)) + random.random()
             if (
                 state in {"AUTH_REQUIRED", "RATE_LIMITED"}
+                or isinstance(e, PartialScanError)
                 or isinstance(e, httpx.HTTPStatusError)
                 and e.response.status_code < 500
             ):
